@@ -501,7 +501,61 @@
               `(let ((,var (* 2 ,init)))
                  ,@body))"
            :package :my-app)
-    (assert (= (eval* "(with-doubled-var (v 21) (+ v 1))" :package :my-app) 43))))
+    (assert (= (eval* "(with-doubled-var (v 21) (+ v 1))" :package :my-app) 43))
+
+    ;; =========================================================
+    ;; P. Package Macros Verification: DEFPACKAGE / DEFPACKAGE*
+    ;;    and DO-SYMBOLS / DO-EXTERNAL-SYMBOLS hygiene
+    ;; =========================================================
+    (when (find-package :pkg-test-dest) (delete-package :pkg-test-dest))
+    (when (find-package :pkg-test-src-1) (delete-package :pkg-test-src-1))
+    (when (find-package :pkg-test-src-2) (delete-package :pkg-test-src-2))
+    (eval* "(defpackage :pkg-test-src-1
+              (:use :cl)
+              (:export #:shared-sym #:only-in-1))"
+           :package :my-app)
+    (eval* "(defpackage* :pkg-test-src-2
+              (:use :cl)
+              (:case-mode :dialect)
+              (:export #:shared-sym #:only-in-2))"
+           :package :my-app)
+    (eval* "(defpackage* :pkg-test-dest
+              (:use :cl :lisp-case :pkg-test-src-1)
+              (:case-mode :dialect)
+              (:shadow #:local-shadow)
+              (:shadowing-import-from :pkg-test-src-2 #:shared-sym)
+              (:import-from :pkg-test-src-2 #:only-in-2)
+              (:export #:exported-fn #:shared-sym))"
+           :package :my-app)
+    (assert (eq (package-case-mode :pkg-test-dest) :dialect))
+    (assert (eq (find-symbol "shared-sym" :pkg-test-dest)
+                (find-symbol "shared-sym" :pkg-test-src-2)))
+    (assert (eq (find-symbol "only-in-2" :pkg-test-dest)
+                (find-symbol "only-in-2" :pkg-test-src-2)))
+    ;; Verify external symbols via do-external-symbols
+    (let ((ext nil))
+      (do-external-symbols (s :pkg-test-dest)
+        (push (symbol-name s) ext))
+      (assert (= (length ext) 2))
+      (assert (member "exported-fn" ext :test #'string=))
+      (assert (member "shared-sym" ext :test #'string=)))
+    ;; Verify defstruct* with suppressed predicate/copier and custom constructor
+    ;; does not leak unrequested helper symbols into do-symbols
+    (eval* "(defstruct* (clean-rec (:constructor make-clean) (:predicate nil) (:copier nil)) field-a)"
+           :package :pkg-test-dest)
+    (let ((owned nil))
+      (do-symbols (s :pkg-test-dest)
+        (when (eq (symbol-package s) (find-package :pkg-test-dest))
+          (push (symbol-name s) owned)))
+      (assert (member "clean-rec" owned :test #'string=))
+      (assert (member "make-clean" owned :test #'string=))
+      (assert (member "clean-rec-field-a" owned :test #'string=))
+      (assert (not (member "make-clean-rec" owned :test #'string-equal)))
+      (assert (not (member "clean-rec-p" owned :test #'string-equal)))
+      (assert (not (member "copy-clean-rec" owned :test #'string-equal))))
+    (delete-package :pkg-test-dest)
+    (delete-package :pkg-test-src-1)
+    (delete-package :pkg-test-src-2)))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
