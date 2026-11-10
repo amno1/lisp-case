@@ -164,19 +164,22 @@
     (cond
       ;; All-lowercase / no uppercase: try registry, exact symbol, inherited legacy symbol.
       ((notany #'upper-case-p symbol-name)
-       (or (gethash symbol-name *resolution-table*)
-           (multiple-value-bind (s status) (find-symbol symbol-name package)
-             (declare (ignore status))
-             (when s s))
-           (multiple-value-bind (s status) (find-symbol (string-upcase symbol-name) package)
-             (when (and s (eq status :inherited)
-                        (eq (package-case-mode (symbol-package s)) :legacy))
-               s))
-           (if internp
-               (intern symbol-name package)
-               (multiple-value-bind (s status) (find-symbol symbol-name package)
-                 (declare (ignore status))
-                 (if s s (error "Symbol ~A not found in ~A" symbol-name package))))))
+       (multiple-value-bind (reg-sym reg-present-p)
+           (gethash symbol-name *resolution-table*)
+         (if reg-present-p
+             reg-sym
+             (or (multiple-value-bind (s status) (find-symbol symbol-name package)
+                   (declare (ignore status))
+                   (when s s))
+                 (multiple-value-bind (s status) (find-symbol (string-upcase symbol-name) package)
+                   (when (and s (eq status :inherited)
+                              (eq (package-case-mode (symbol-package s)) :legacy))
+                     s))
+                 (if internp
+                     (intern symbol-name package)
+                     (multiple-value-bind (s status) (find-symbol symbol-name package)
+                       (declare (ignore status))
+                       (if s s (error "Symbol ~A not found in ~A" symbol-name package))))))))
       ;; Mixed or uppercase: intern exactly if internp.
       (t (if internp
              (intern symbol-name package)
@@ -347,15 +350,54 @@
 ;;; 9. Macro synthesis: DEFSTRUCT*
 ;;; =============================================================
 
+(defparameter *supported-defstruct-options*
+  '(:conc-name :constructor :predicate :copier :include
+    :default-initargs :type :named :initial-offset
+    :print-object :print-function)
+  "Options supported by DEFSTRUCT*.")
+
+(defun parse-defstruct-name-and-options (name-or-options)
+  "Parse NAME-OR-OPTIONS into (values struct-name normalized-options).
+   Signals a descriptive error listing *SUPPORTED-DEFSTRUCT-OPTIONS* if
+   NAME-OR-OPTIONS or any option clause is malformed or unsupported."
+  (cond
+    ((and (symbolp name-or-options) (not (null name-or-options)))
+     (values name-or-options nil))
+    ((and (consp name-or-options)
+          (symbolp (first name-or-options))
+          (not (null (first name-or-options))))
+     (let ((struct-name (first name-or-options))
+           (raw-options (rest name-or-options))
+           (normalized nil))
+       (dolist (opt raw-options)
+         (let* ((opt-head (if (consp opt) (first opt) opt))
+                (matched (and (symbolp opt-head)
+                              (find (symbol-name opt-head) *supported-defstruct-options*
+                                    :key #'symbol-name :test #'string-equal))))
+           (unless matched
+             (error "Unsupported or malformed defstruct* option ~S in ~S. Supported options are: ~{~S~^, ~}."
+                    opt name-or-options *supported-defstruct-options*))
+           (push (if (consp opt)
+                     (cons matched (rest opt))
+                     (list matched))
+                 normalized)))
+       (values struct-name (nreverse normalized))))
+    (t
+     (error "Invalid defstruct* name-or-options ~S. Expected a symbol or (name &rest options) where supported options are: ~{~S~^, ~}."
+            name-or-options *supported-defstruct-options*))))
+
 (defun alias-generated (package dialect-name generated-name)
   "If GENERATED-NAME is fbound in PACKAGE and DIALECT-NAME is not,
-   make DIALECT-NAME a function alias. Does not intern DIALECT-NAME unless
-   GENERATED-NAME exists and is fbound."
+   make DIALECT-NAME a function alias (and setf alias if applicable).
+   Does not intern DIALECT-NAME unless GENERATED-NAME exists and is fbound."
   (let ((g (find-symbol generated-name package)))
     (when (and g (fboundp g))
       (let ((d (intern dialect-name package)))
         (unless (fboundp d)
-          (setf (fdefinition d) (fdefinition g)))))))
+          (setf (fdefinition d) (fdefinition g)))
+        (when (and (fboundp `(setf ,g))
+                   (not (fboundp `(setf ,d))))
+          (setf (fdefinition `(setf ,d)) (fdefinition `(setf ,g))))))))
 
 (defun alias-constructor (package dialect-name generated-name slot-names)
   "Create DIALECT-NAME constructor alias to GENERATED-NAME, remapping keyword
@@ -381,35 +423,42 @@
                   (apply fn remapped))))))))
 
 (defmacro defstruct* (name-or-options &rest slots)
-  "Call CL:DEFSTRUCT, then alias its generated helpers under dialect
-   names. Only supports bare symbol names; compound option forms like
-   (:conc-name ...) signal an error.
-   Note: Tailored for SBCL defstruct helper naming conventions."
-  (unless (symbolp name-or-options)
-    (error "defstruct* only supports bare symbol names (got ~S). Use standard CL:DEFSTRUCT with explicit helper names for compound forms."
-           name-or-options))
-  (let* ((pkg *package*)
-         (sn (symbol-name name-or-options))
-         (slot-names (mapcar (lambda (s) (if (consp s) (first s) s)) slots)))
-    `(progn
-       (cl:defstruct ,name-or-options ,@slots)
-       (eval-when (:compile-toplevel :load-toplevel :execute)
-         ,@(mapcar (lambda (slot)
-                     (let ((ss (string-downcase (string slot))))
-                       `(alias-generated ',pkg
-                                          ,(format nil "~a-~a" sn ss)
-                                          ,(format nil "~a-~a" sn (string slot)))))
-                    slot-names)
-         (alias-constructor ',pkg
-                            ,(format nil "make-~a" sn)
-                            ,(format nil "MAKE-~a" sn)
-                            ',slots)
-         (alias-generated ',pkg
-                          ,(format nil "~a-p" sn)
-                          ,(format nil "~a-P" sn))
-         (alias-generated ',pkg
-                          ,(format nil "copy-~a" sn)
-                          ,(format nil "COPY-~a" sn))))))
+  "Call CL:DEFSTRUCT, then alias its generated helpers under dialect names.
+   Supports standard defstruct options including (:conc-name ...), (:constructor ...),
+   (:predicate ...), (:copier ...), (:include ...), (:default-initargs ...),
+   (:type ...), (:named), (:initial-offset ...), (:print-object ...), and (:print-function ...)."
+  (multiple-value-bind (struct-name options)
+      (parse-defstruct-name-and-options name-or-options)
+    (let* ((pkg *package*)
+           (sn (symbol-name struct-name))
+           (conc-opt (assoc :conc-name options))
+           (conc-prefix (cond
+                          ((null conc-opt) (format nil "~a-" sn))
+                          ((or (null (cdr conc-opt)) (null (second conc-opt))) "")
+                          (t (string (second conc-opt)))))
+           (slot-names (mapcar (lambda (s) (if (consp s) (first s) s)) slots))
+           (cl-name-or-options (if options
+                                   (cons struct-name options)
+                                   struct-name)))
+      `(progn
+         (cl:defstruct ,cl-name-or-options ,@slots)
+         (eval-when (:compile-toplevel :load-toplevel :execute)
+           ,@(mapcar (lambda (slot)
+                       (let ((ss (string-downcase (string slot))))
+                         `(alias-generated ',pkg
+                                           ,(format nil "~a~a" conc-prefix ss)
+                                           ,(format nil "~a~a" conc-prefix (string slot)))))
+                     slot-names)
+           (alias-constructor ',pkg
+                              ,(format nil "make-~a" sn)
+                              ,(format nil "MAKE-~a" sn)
+                              ',slots)
+           (alias-generated ',pkg
+                            ,(format nil "~a-p" sn)
+                            ,(format nil "~a-P" sn))
+           (alias-generated ',pkg
+                            ,(format nil "copy-~a" sn)
+                            ,(format nil "COPY-~a" sn)))))))
 
 ;; Route lowercase "defstruct" and "defstruct*" through the dialect shadow.
 (register-resolution "defstruct" 'lisp-case:defstruct*)

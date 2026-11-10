@@ -64,6 +64,8 @@
     ;; =========================================================
     (assert (eq (read-from-string* "car") 'cl:car))
     (assert (not (eq (read-from-string* "car") '|car|)))
+    (assert (eq (read-from-string* "nil" :package :my-app) 'cl:nil))
+    (assert (eq (read-from-string* "t" :package :my-app) 'cl:t))
     ;; Defstruct* is in the resolution table but not in COMMON-LISP:
     (assert (eq (read-from-string* "defstruct") 'lisp-case:defstruct*))
 
@@ -78,13 +80,32 @@
     (assert (eq (read-from-string* "FOO" :package :my-app) 'my-app::|FOO|))
 
     ;; =========================================================
-    ;; D. defstruct* compound forms (Blocker 2)
+    ;; D. defstruct* compound forms and (:conc-name ...)
     ;; =========================================================
-    (assert (eq (handler-case
-                    (eval* "(defstruct* (bad-user (:conc-name bu-)) name)" :package :my-app)
-                  (error (e) (declare (ignore e)) :errored)
-                  (:no-error (&rest args) (declare (ignore args)) :silently-broke))
-                :errored))
+    ;; Unsupported option signals an error listing supported options
+    (let ((err-msg nil))
+      (assert (eq (handler-case
+                      (eval* "(defstruct* (bad-user (:bogus-option bu-)) name)" :package :my-app)
+                    (error (e)
+                      (setf err-msg (princ-to-string e))
+                      :errored)
+                    (:no-error (&rest args) (declare (ignore args)) :silently-broke))
+                  :errored))
+      (assert (search "CONC-NAME" err-msg :test #'char-equal))
+      (assert (search "CONSTRUCTOR" err-msg :test #'char-equal)))
+
+    ;; (:conc-name prefix) generates prefixed accessors
+    (eval* "(defstruct* (conc-user (:conc-name cu-)) name age)" :package :my-app)
+    (assert (fboundp 'my-app::|make-conc-user|))
+    (assert (fboundp 'my-app::|cu-name|))
+    (assert (fboundp 'my-app::|cu-age|))
+    (assert (string= (eval* "(cu-name (make-conc-user :name \"Carol\" :age 28))" :package :my-app) "Carol"))
+    (eval* "(let ((u (make-conc-user :name \"Carol\" :age 28))) (setf (cu-age u) 29) (assert (= (cu-age u) 29)))" :package :my-app)
+
+    ;; (:conc-name nil) generates bare slot name accessors
+    (eval* "(defstruct* (bare-conc (:conc-name nil)) bare-slot-1)" :package :my-app)
+    (assert (fboundp 'my-app::|bare-slot-1|))
+    (assert (= (eval* "(bare-slot-1 (make-bare-conc :bare-slot-1 77))" :package :my-app) 77))
 
     ;; =========================================================
     ;; E. alias-generated pollution (Blocker 3)
@@ -99,14 +120,14 @@
     (let ((u2 (eval* "(make-user-data-2 :name \"Bob\" :age 42)" :package :my-app)))
       (assert (string= (funcall (symbol-function 'my-app::|user-data-2-name|) u2) "Bob")))
 
-    ;; Rejecting compound defstruct* must not create or intern generated helpers
+    ;; Rejecting unsupported compound defstruct* must not create or intern generated helpers
     ;; We use a dedicated package :defstruct-test-pkg so counts are uncontaminated
     (when (find-package :defstruct-test-pkg)
       (delete-package :defstruct-test-pkg))
     (defpackage* :defstruct-test-pkg (:use :cl :lisp-case) (:case-mode :dialect))
     (let ((before (count-package-symbols :defstruct-test-pkg)))
       (handler-case
-          (eval* "(defstruct* (compound-x (:conc-name cx-)) cx-slot)" :package :defstruct-test-pkg)
+          (eval* "(defstruct* (compound-x (:unsupported-opt cx-)) cx-slot)" :package :defstruct-test-pkg)
         (error (e) (declare (ignore e)) nil))
       ;; The reader interned the 3 tokens present in the source form: compound-x, cx-, cx-slot.
       ;; The macro itself must not have generated/interned any helper functions.

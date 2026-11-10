@@ -43,71 +43,72 @@
   (let* ((name (symbol-name symbol))
          (current *package*)
          (readably *print-readably*)
-         (escape (or *print-escape* readably))
-         (reg-sym (gethash (string-downcase name) *resolution-table*)))
+         (escape (or *print-escape* readably)))
+    (multiple-value-bind (reg-sym reg-present-p)
+        (gethash (string-downcase name) *resolution-table*)
 
-    ;; 1. Prefix Generation (only if escaping is enabled)
-    (when escape
+      ;; 1. Prefix Generation (only if escaping is enabled)
+      (when escape
+        (cond
+          ;; Uninterned symbols
+          ((null sym-pkg)
+           (when (or *print-gensym* readably)
+             (write-string "#:" stream)))
+
+          ;; Keywords
+          ((eq sym-pkg (find-package :keyword))
+           (write-char #\: stream))
+
+          ;; Current package -> no prefix
+          ((eq sym-pkg current)
+           nil)
+
+          ;; Check if symbol is accessible in current package
+          (t
+           (multiple-value-bind (found status) (find-symbol name current)
+             (unless (and status (eq found symbol))
+               ;; Symbol is not accessible in current package -> print prefix
+               (let* ((nicknames (sb-ext:package-local-nicknames current))
+                      (pair (find (find-package sym-pkg)
+                                  nicknames
+                                  :key (lambda (p)
+                                         (let ((target (cdr p)))
+                                           (if (packagep target) target
+                                               (find-package target))))
+                                  :test #'eq))
+                      (prefix (if pair (car pair) (package-name sym-pkg))))
+                 (output-package-prefix-name prefix stream)
+                 (multiple-value-bind (home-found home-status) (find-symbol name sym-pkg)
+                   (declare (ignore home-found))
+                   (if (eq home-status :external)
+                       (write-char #\: stream)
+                       (write-string "::" stream)))))))))
+
+      ;; 2. Name Generation
       (cond
-        ;; Uninterned symbols
-        ((null sym-pkg)
-         (when (or *print-gensym* readably)
-           (write-string "#:" stream)))
+        ;; If escaping is disabled (*print-escape* is nil, like in princ):
+        ;; ANSI 22.1.3.3.2: write only the characters of the name, no prefix, no escapes.
+        ((not escape)
+         (write-string name stream))
 
-        ;; Keywords
+        ;; Registered CL or compatibility symbol: print in lowercase (e.g., 'car', 'nil')
+        ((and reg-present-p (eq reg-sym symbol))
+         (write-string (string-downcase name) stream))
+
+        ;; Keyword
         ((eq sym-pkg (find-package :keyword))
-         (write-char #\: stream))
+         (cond
+           ;; Standard uppercase keyword without special characters -> print as :NAME
+           ((and (notany #'lower-case-p name)
+                 (every #'graphic-identifier-char-p name))
+            (write-string name stream))
+           ;; Dialect keyword or special characters -> print escaped :|foo|
+           (t
+            (output-escaped-token name stream))))
 
-        ;; Current package -> no prefix
-        ((eq sym-pkg current)
-         nil)
-
-        ;; Check if symbol is accessible in current package
+        ;; Otherwise it's a dialect user symbol: print escaped to preserve case
         (t
-         (multiple-value-bind (found status) (find-symbol name current)
-           (unless (and status (eq found symbol))
-             ;; Symbol is not accessible in current package -> print prefix
-             (let* ((nicknames (sb-ext:package-local-nicknames current))
-                    (pair (find (find-package sym-pkg)
-                                nicknames
-                                :key (lambda (p)
-                                       (let ((target (cdr p)))
-                                         (if (packagep target) target
-                                             (find-package target))))
-                                :test #'eq))
-                    (prefix (if pair (car pair) (package-name sym-pkg))))
-               (output-package-prefix-name prefix stream)
-               (multiple-value-bind (home-found home-status) (find-symbol name sym-pkg)
-                 (declare (ignore home-found))
-                 (if (eq home-status :external)
-                     (write-char #\: stream)
-                     (write-string "::" stream)))))))))
-
-    ;; 2. Name Generation
-    (cond
-      ;; If escaping is disabled (*print-escape* is nil, like in princ):
-      ;; ANSI 22.1.3.3.2: write only the characters of the name, no prefix, no escapes.
-      ((not escape)
-       (write-string name stream))
-
-      ;; Registered CL or compatibility symbol: print in lowercase (e.g., 'car')
-      ((and reg-sym (eq reg-sym symbol))
-       (write-string (string-downcase name) stream))
-
-      ;; Keyword
-      ((eq sym-pkg (find-package :keyword))
-       (cond
-         ;; Standard uppercase keyword without special characters -> print as :NAME
-         ((and (notany #'lower-case-p name)
-               (every #'graphic-identifier-char-p name))
-          (write-string name stream))
-         ;; Dialect keyword or special characters -> print escaped :|foo|
-         (t
-          (output-escaped-token name stream))))
-
-      ;; Otherwise it's a dialect user symbol: print escaped to preserve case
-      (t
-       (output-escaped-token name stream)))))
+         (output-escaped-token name stream))))))
 
 (defun lisp-case-output-symbol (symbol package stream)
   "Intercept SBCL's core symbol printer to apply lisp-case semantics."
