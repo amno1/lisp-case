@@ -582,7 +582,27 @@
         (assert (eq *readtable* prior-rt))
         (assert (eq (eq (fdefinition 'sb-impl::output-symbol)
                         #'lisp-case:lisp-case-output-symbol)
-                    was-patched))))))
+                    was-patched))))
+
+    ;; =========================================================
+    ;; R. Polish: read-from-string* :allow-trailing and
+    ;;    in-package arity check in read-dialect-file-forms
+    ;; =========================================================
+    (assert (eq (read-from-string* "foo bar" :package :my-app :allow-trailing t)
+                'my-app::|foo|))
+    (assert (eq (read-from-string* "  foo   " :package :my-app :allow-trailing nil)
+                'my-app::|foo|))
+    (assert (eq (handler-case
+                    (read-from-string* "foo bar" :package :my-app :allow-trailing nil)
+                  (error () :errored)
+                  (:no-error (&rest r) (declare (ignore r)) :ok))
+                :errored))
+    (assert (eq (handler-case
+                    (with-input-from-string (s "(in-package)")
+                      (lisp-case::read-dialect-file-forms s))
+                  (error () :errored)
+                  (:no-error (&rest r) (declare (ignore r)) :ok))
+                :errored))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."

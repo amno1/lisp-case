@@ -34,7 +34,7 @@
 ;;; 1. Per-package case mode
 ;;; =============================================================
 
-(defvar *package-case-modes* (make-hash-table :test 'eq))
+(defvar *package-case-modes* (make-hash-table :test 'eq :synchronized t))
 
 (defun package-case-mode (package)
   (gethash (find-package package) *package-case-modes* :legacy))
@@ -61,23 +61,26 @@
 ;;; 2. Resolution table: lowercase token -> symbol
 ;;; =============================================================
 
-(defvar *resolution-table* (make-hash-table :test 'equal))
+(defvar *resolution-table* (make-hash-table :test 'equal :synchronized t))
+(defvar *resolution-lock* (sb-thread:make-mutex :name "lisp-case-resolution-lock"))
 
 (defun register-resolution (lower-name symbol)
-  (setf (gethash lower-name *resolution-table*) symbol))
+  (sb-thread:with-mutex (*resolution-lock*)
+    (setf (gethash lower-name *resolution-table*) symbol)))
 
 (defun register-compatibility-package (package-designator)
   "Make PACKAGE's external symbols reachable by lowercase spelling."
-  (let ((pkg (find-package package-designator)))
-    (do-external-symbols (s pkg)
-      (let* ((key (string-downcase (symbol-name s)))
-             (existing (gethash key *resolution-table*)))
-        (cond
-          ((or (null existing) (eq existing s))
-           (register-resolution key s))
-          (t
-           (warn "Symbol conflict registering ~A: key '~A' already resolves to ~S, ignoring ~S"
-                 package-designator key existing s)))))))
+  (sb-thread:with-mutex (*resolution-lock*)
+    (let ((pkg (find-package package-designator)))
+      (do-external-symbols (s pkg)
+        (let* ((key (string-downcase (symbol-name s)))
+               (existing (gethash key *resolution-table*)))
+          (cond
+            ((or (null existing) (eq existing s))
+             (setf (gethash key *resolution-table*) s))
+            (t
+             (warn "Symbol conflict registering ~A: key '~A' already resolves to ~S, ignoring ~S"
+                   package-designator key existing s))))))))
 
 ;; Seed with all external COMMON-LISP symbols.
 (do-external-symbols (s :common-lisp)
@@ -262,14 +265,21 @@
 ;;; 8. Entry points
 ;;; =============================================================
 
-(defun read-from-string* (string &key (package *package*) (start 0) end)
+(defun read-from-string* (string &key (package *package*) (start 0) end (allow-trailing t))
   "Read a form from STRING using Eclector with dialect semantics.
-   Returns (values form position)."
+   If ALLOW-TRAILING is NIL, signals an error if non-whitespace content
+   remains after the first form. Returns (values form position)."
   (with-dialect-reader
     (let ((*package* (find-package package)))
       (let (pos)
         (let ((form (with-input-from-string (s string :start start :end end :index pos)
-                      (eclector.reader:read s nil nil))))
+                      (let ((res (eclector.reader:read s nil nil)))
+                        (unless allow-trailing
+                          (let ((eof (list :eof)))
+                            (let ((extra (eclector.reader:read s nil eof)))
+                              (unless (eq extra eof)
+                                (error "Trailing content after form in read-from-string*: ~S" extra)))))
+                        res))))
           (values form pos))))))
 
 (defun eval* (form-or-string &key (package *package*))
@@ -294,9 +304,13 @@
                        ((member (symbol-name op) '("DEFPACKAGE" "DEFPACKAGE*") :test #'string-equal)
                         (eval form))
                        ((member (symbol-name op) '("IN-PACKAGE" "IN-PACKAGE*") :test #'string-equal)
+                        (unless (and (consp (cdr form)) (null (cddr form)))
+                          (error "Invalid ~A form ~S: expected exactly one package designator argument"
+                                 (symbol-name op) form))
                         (let* ((pkg-desig (second form))
-                               (pkg (or (find-package pkg-desig)
-                                        (find-package (string pkg-desig)))))
+                               (pkg (and (or (symbolp pkg-desig) (stringp pkg-desig) (characterp pkg-desig))
+                                         (or (find-package pkg-desig)
+                                             (find-package (string pkg-desig))))))
                           (if pkg
                               (setf *package* pkg)
                               (error "Package ~S not found during reading" pkg-desig))))))))))
