@@ -78,6 +78,12 @@
                      (read-from-string* "foo" :package :legacy-pkg))))
     (assert (eq (read-from-string* "Foo" :package :my-app) 'my-app::|Foo|))
     (assert (eq (read-from-string* "FOO" :package :my-app) 'my-app::|FOO|))
+    ;; defpackage* with empty (:case-mode) signals an error
+    (assert (eq (handler-case
+                    (eval* "(defpackage* :bad-case-mode-pkg (:case-mode))" :package :my-app)
+                  (error () :errored)
+                  (:no-error (&rest r) (declare (ignore r)) :ok))
+                :errored))
 
     ;; =========================================================
     ;; D. defstruct* compound forms and (:conc-name ...)

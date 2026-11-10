@@ -48,8 +48,13 @@
    :legacy is the default, so existing packages need no change.
    Note: Designed for SBCL where CL:DEFPACKAGE creates the package
    at compile time."
-  (let ((mode (or (second (assoc :case-mode options)) :legacy))
-        (cl-options (remove :case-mode options :key #'car)))
+  (let* ((mode-clause (assoc :case-mode options))
+         (mode (cond ((null mode-clause) :legacy)
+                     ((or (null (cdr mode-clause)) (cddr mode-clause))
+                      (error "DEFPACKAGE*: (:case-mode) requires a single value (:legacy or :dialect), got ~S"
+                             mode-clause))
+                     (t (second mode-clause))))
+         (cl-options (remove :case-mode options :key #'car)))
     `(progn
        (cl:defpackage ,name ,@cl-options)
        (eval-when (:compile-toplevel :load-toplevel :execute)
