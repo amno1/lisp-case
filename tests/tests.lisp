@@ -158,6 +158,32 @@
                           :package :my-app)
                    '(102 500 "item" 102)))
 
+    ;; Grandparent chain with (:include ...) and distinct (:conc-name ...)
+    (eval* "(defstruct* (grandchild-entity (:include derived-entity) (:conc-name gc-)) extra)" :package :my-app)
+    (assert (fboundp 'my-app::|make-grandchild-entity|))
+    (assert (fboundp 'my-app::|gc-id|))
+    (assert (fboundp 'my-app::|gc-created-at|))
+    (assert (fboundp 'my-app::|gc-label|))
+    (assert (fboundp 'my-app::|gc-extra|))
+    (assert (equal (eval* "(let ((g (make-grandchild-entity :id 7 :created-at 8 :label \"gc\" :extra :ok)))
+                             (setf (gc-id g) 77)
+                             (list (gc-id g) (gc-created-at g) (gc-label g) (gc-extra g) (de-id g) (base-entity-id g)))"
+                          :package :my-app)
+                   '(77 8 "gc" :|ok| 77 77)))
+
+    ;; (:conc-name nil) combined with (:include ...) generates bare slot accessors without prefix pollution
+    (eval* "(defstruct* (bare-parent (:conc-name nil)) field-a)" :package :my-app)
+    (eval* "(defstruct* (bare-child (:conc-name nil) (:include bare-parent)) field-b)" :package :my-app)
+    (assert (fboundp 'my-app::|field-a|))
+    (assert (fboundp 'my-app::|field-b|))
+    (assert (null (find-symbol "bare-parent-field-a" :my-app)))
+    (assert (null (find-symbol "bare-child-field-a" :my-app)))
+    (assert (null (find-symbol "bare-child-field-b" :my-app)))
+    (assert (equal (eval* "(let ((bc (make-bare-child :field-a 11 :field-b 22)))
+                             (list (field-a bc) (field-b bc)))"
+                          :package :my-app)
+                   '(11 22)))
+
     ;; (:default-initargs ...), (:type ...), (:named), (:initial-offset ...), (:print-object ...)
     (eval* "(defstruct* (cfg-struct (:default-initargs :host \"localhost\" :port 8080)) host (port 9000))" :package :my-app)
     (assert (equal (eval* "(let ((c (make-cfg-struct))) (list (cfg-struct-host c) (cfg-struct-port c)))" :package :my-app)
@@ -171,6 +197,17 @@
     (assert (fboundp 'my-app::|list-rec-p|))
     (assert (equal (eval* "(let ((r (make-list-rec :x 10 :y 20))) (list (listp r) (list-rec-p r) (list-rec-x r) (list-rec-y r)))" :package :my-app)
                    '(t t 10 20)))
+
+    ;; (:type list) combined with (:include ...)
+    (eval* "(defstruct* (list-sub-rec (:type list) :named (:include list-rec)) z)" :package :my-app)
+    (assert (fboundp 'my-app::|make-list-sub-rec|))
+    (assert (fboundp 'my-app::|list-sub-rec-x|))
+    (assert (fboundp 'my-app::|list-sub-rec-y|))
+    (assert (fboundp 'my-app::|list-sub-rec-z|))
+    (assert (equal (eval* "(let ((sr (make-list-sub-rec :x 1 :y 2 :z 3)))
+                             (list (listp sr) (list-sub-rec-p sr) (list-sub-rec-x sr) (list-sub-rec-y sr) (list-sub-rec-z sr)))"
+                          :package :my-app)
+                   '(t t 1 2 3)))
 
     ;; (:type vector) without :named (no predicate generated)
     (eval* "(defstruct* (vec-rec (:type vector)) u v)" :package :my-app)
@@ -298,7 +335,31 @@
         (let ((*package* (find-package :legacy-pkg)))
           (load* src)
           (assert (eq *package* (find-package :legacy-pkg)))
-          (assert (= (eval* "my-app::*load-test-var*") 99)))))
+          (assert (= (eval* "my-app::*load-test-var*") 99))))
+
+      ;; 4. File starting with (defpackage* :fresh-file-pkg ...) followed by (in-package :fresh-file-pkg)
+      (when (find-package :fresh-file-pkg)
+        (delete-package :fresh-file-pkg))
+      (uiop:with-temporary-file (:pathname src :type "lisp")
+        (with-open-file (out src :direction :output :if-exists :supersede)
+          (write-line "(defpackage* :fresh-file-pkg (:use :cl :lisp-case) (:case-mode :dialect))" out)
+          (write-line "(in-package :fresh-file-pkg)" out)
+          (write-line "(defun fresh-fn (v) (list v 'localSym 'LOCALSym))" out))
+        (let ((fasl (let ((*package* (find-package :legacy-pkg)))
+                      (compile-file* src :verbose nil))))
+          (unwind-protect
+               (progn
+                 (assert (probe-file fasl))
+                 (load* fasl)
+                 (assert (eq (package-case-mode :fresh-file-pkg) :dialect))
+                 (let ((res (eval* "(fresh-fn 10)" :package :fresh-file-pkg)))
+                   (assert (= (first res) 10))
+                   (assert (string= (symbol-name (second res)) "localSym"))
+                   (assert (string= (symbol-name (third res)) "LOCALSym"))
+                   (assert (not (eq (second res) (third res))))))
+            (uiop:delete-file-if-exists fasl)
+            (when (find-package :fresh-file-pkg)
+              (delete-package :fresh-file-pkg))))))
 
     ;; =========================================================
     ;; I. compile-file* keyword argument forwarding
