@@ -413,7 +413,39 @@
                                (warn 'my-app-warning :detail \"careful\")
                                (princ-to-string (make-condition 'my-app-warning)))"
                             :package :my-app)
-                     "Static warning report"))))
+                     "Static warning report"))
+
+    ;; =========================================================
+    ;; N. Standard Macros Verification: DEFGENERIC / DEFMETHOD
+    ;; =========================================================
+    (eval* "(defgeneric describe-item (item)
+              (:generic-function-class standard-generic-function))"
+           :package :my-app)
+    (eval* "(defmethod describe-item ((item number))
+              (list :number item (not (null (next-method-p)))))"
+           :package :my-app)
+    (eval* "(defmethod describe-item :around ((item integer))
+              (cons :integer-around (call-next-method)))"
+           :package :my-app)
+    (assert (equal (eval* "(describe-item 42)" :package :my-app)
+                   '(:|integer-around| :|number| 42 nil)))
+
+    ;; (defmethod (setf accessor) ...)
+    (eval* "(defgeneric (setf custom-prop) (new-val obj))" :package :my-app)
+    (eval* "(defmethod (setf custom-prop) (new-val (obj cons))
+              (setf (car obj) new-val))"
+           :package :my-app)
+    (assert (= (eval* "(let ((cell (cons 1 2)))
+                         (setf (custom-prop cell) 99)
+                         (car cell))"
+                      :package :my-app)
+               99))
+
+    ;; :method-combination +
+    (eval* "(defgeneric total-score (x) (:method-combination +))" :package :my-app)
+    (eval* "(defmethod total-score + ((x number)) x)" :package :my-app)
+    (eval* "(defmethod total-score + ((x integer)) (* x 10))" :package :my-app)
+    (assert (= (eval* "(total-score 5)" :package :my-app) 55))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
