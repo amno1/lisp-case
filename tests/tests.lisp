@@ -380,7 +380,40 @@
                              (setf (widget-count w) 42)
                              (list (widget-title w) (widget-count w)))"
                           :package :my-app)
-                   '("slider" 42)))))
+                   '("slider" 42)))
+
+    ;; =========================================================
+    ;; M. Standard Macros Verification: DEFINE-CONDITION
+    ;; =========================================================
+    (eval* "(define-condition my-app-error (error)
+              ((message :initarg :message :reader my-err-message))
+              (:report (lambda (c stream)
+                         (format stream \"AppError: ~A\" (my-err-message c)))))"
+           :package :my-app)
+    (eval* "(define-condition my-app-warning (warning)
+              ((detail :initarg :detail :initform \"warn-default\" :reader my-warn-detail))
+              (:report \"Static warning report\"))"
+           :package :my-app)
+    (eval* "(define-condition my-base-cond (condition)
+              ((code :initarg :code :reader my-cond-code)))"
+           :package :my-app)
+    (assert (equal (eval* "(let ((c (make-condition 'my-app-error :message \"failed\")))
+                             (list (my-err-message c) (princ-to-string c)))"
+                          :package :my-app)
+                   '("failed" "AppError: failed")))
+    (assert (string= (eval* "(handler-case (error 'my-app-error :message \"boom\")
+                               (my-app-error (e) (my-err-message e)))"
+                            :package :my-app)
+                     "boom"))
+    (assert (= (eval* "(handler-case (progn (signal 'my-base-cond :code 404) 0)
+                         (my-base-cond (c) (my-cond-code c)))"
+                      :package :my-app)
+               404))
+    (assert (string= (eval* "(handler-bind ((my-app-warning (lambda (w) (declare (ignore w)) (muffle-warning))))
+                               (warn 'my-app-warning :detail \"careful\")
+                               (princ-to-string (make-condition 'my-app-warning)))"
+                            :package :my-app)
+                     "Static warning report"))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
