@@ -26,7 +26,19 @@ The WYSIWYG printing guarantee is provided by `prin1` (and `print`, `format ~S`)
 
 ## REPL Scope and Usage
 
-The dialect reader applies to `read-from-string*`, `compile-file*`, and `load*`. The host REPL reads with the standard ANSI reader unless you evaluate forms with `(eval* ...)` or wrap interactive sessions in `with-dialect-reader`. This keeps the dialect reader portable and implementation-independent, avoiding fragile host-specific top-level REPL hooks. Like standard ANSI `CL:LOAD`, `load*` dynamically binds `*package*` and `*readtable*` around file evaluation, so `in-package` forms within a loaded file take effect while evaluating that file without leaking into the caller's ambient session.
+The dialect reader applies to `read-from-string*`, `compile-file*`, `load*`, and the interactive `(lisp-case:repl)` loop.
+
+To start an interactive dialect session:
+
+```lisp
+(lisp-case:repl)
+```
+
+`lisp-case:repl` runs a read-eval-print loop under `with-dialect-reader`, displays a banner with the active package and its case mode, synchronizes `*package*` across `(in-package* ...)` at the prompt, recovers cleanly from reader and evaluation errors, and restores the caller's `*package*`, `*readtable*`, and printer patch state upon EOF exit.
+
+For users who prefer to patch SBCL's top-level REPL directly rather than running a sub-REPL, `(lisp-case:install-repl-patch)` and `(lisp-case:uninstall-repl-patch)` are provided as an **optional, unofficial SBCL-only** hook over `sb-int:*repl-read-form-fun*`. Because SBCL's internal REPL hooks are not part of any standard and may change across SBCL releases, neither hook is installed automatically at load time.
+
+Like standard ANSI `CL:LOAD`, `load*` dynamically binds `*package*` and `*readtable*` around file evaluation, so `in-package` forms within a loaded file take effect while evaluating that file without leaking into the caller's ambient session.
 
 ## How it works
 

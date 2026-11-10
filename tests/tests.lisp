@@ -555,7 +555,34 @@
       (assert (not (member "copy-clean-rec" owned :test #'string-equal))))
     (delete-package :pkg-test-dest)
     (delete-package :pkg-test-src-1)
-    (delete-package :pkg-test-src-2)))
+    (delete-package :pkg-test-src-2)
+
+    ;; =========================================================
+    ;; Q. REPL Integration: (lisp-case:repl)
+    ;; =========================================================
+    (let ((prior-pkg *package*)
+          (prior-rt *readtable*)
+          (was-patched (eq (fdefinition 'sb-impl::output-symbol)
+                           #'lisp-case:lisp-case-output-symbol)))
+      (let* ((input-str (format nil "~%~%(in-package* :my-app)~%(defun repl-foo (x) (car x))~%(repl-foo '(99 100))~%)~%(+ 10 20)~%"))
+             (out-str (with-output-to-string (out)
+                        (with-input-from-string (in input-str)
+                          (let ((*package* (find-package :legacy-pkg)))
+                            (lisp-case:repl :in in :out out :install-printer t))))))
+        ;; Banner printed active package and mode
+        (assert (search "lisp-case REPL" out-str))
+        ;; (in-package* :my-app) switched package so repl-foo was interned as |repl-foo| in :my-app
+        (assert (fboundp 'my-app::|repl-foo|))
+        (assert (= (funcall (symbol-function 'my-app::|repl-foo|) '(7 8)) 7))
+        ;; Read error on unmatched ')' recovered and evaluated (+ 10 20) -> 30
+        (assert (search "Reader error:" out-str))
+        (assert (search "30" out-str))
+        ;; Restored *package*, *readtable*, and printer patch state on exit
+        (assert (eq *package* prior-pkg))
+        (assert (eq *readtable* prior-rt))
+        (assert (eq (eq (fdefinition 'sb-impl::output-symbol)
+                        #'lisp-case:lisp-case-output-symbol)
+                    was-patched))))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."

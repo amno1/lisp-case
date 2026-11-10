@@ -19,7 +19,10 @@
            #:install-printer-patch
            #:uninstall-printer-patch
            #:print-dialect-symbol-full
-           #:lisp-case-output-symbol))
+           #:lisp-case-output-symbol
+           #:repl
+           #:install-repl-patch
+           #:uninstall-repl-patch))
 
 (defpackage :lisp-case.loop-keywords
   (:use)
@@ -212,12 +215,16 @@
                (intern symbol-name :keyword))))
       ;; Legacy packages: stock upcasing, but preserve escapes.
       ((eq mode :legacy)
-       (let ((canon (canonical-package-indicator package-indicator)))
-         (call-next-method client input-stream canon
-                           (if escape-p
-                               symbol-name
-                               (apply-case-to-unescaped symbol-name *current-escape-ranges* #'char-upcase))
-                           internp)))
+       (if (and (not escape-p)
+                (eq package-indicator :current)
+                (member symbol-name '("defpackage*" "in-package*") :test #'string-equal))
+           (gethash (string-downcase symbol-name) *resolution-table*)
+           (let ((canon (canonical-package-indicator package-indicator)))
+             (call-next-method client input-stream canon
+                               (if escape-p
+                                   symbol-name
+                                   (apply-case-to-unescaped symbol-name *current-escape-ranges* #'char-upcase))
+                               internp))))
       ;; Dialect packages: run the resolver.
       (:dialect
        (if escape-p
@@ -542,9 +549,11 @@
                                   ,(format nil "copy-~a" sn)
                                   ,(format nil "COPY-~a" sn)))))))))
 
-;; Route lowercase "defstruct" and "defstruct*" through the dialect shadow.
+;; Route lowercase "defstruct", "defstruct*", "defpackage*", and "in-package*" through the resolution table.
 (register-resolution "defstruct" 'lisp-case:defstruct*)
 (register-resolution "defstruct*" 'lisp-case:defstruct*)
+(register-resolution "defpackage*" 'lisp-case:defpackage*)
+(register-resolution "in-package*" 'lisp-case:in-package*)
 
 ;;; =============================================================
 ;;; 10. Printer
@@ -554,3 +563,89 @@
   "Print SYMBOL so that reading it back under the dialect reader
    yields the same symbol."
   (print-dialect-symbol-full symbol (symbol-package symbol) stream))
+
+;;; =============================================================
+;;; 11. REPL Integration
+;;; =============================================================
+
+(defun repl (&key (in *standard-input*) (out *standard-output*) (install-printer t))
+  "Run an interactive read-eval-print loop using the lisp-case dialect reader.
+   Restores prior *package*, *readtable*, and printer patch state on exit."
+  (let ((was-patched (and (fboundp 'sb-impl::output-symbol)
+                          (fboundp 'lisp-case-output-symbol)
+                          (eq (fdefinition 'sb-impl::output-symbol)
+                              #'lisp-case-output-symbol)))
+        (*package* *package*)
+        (*readtable* *readtable*)
+        (eof (list :eof)))
+    (unwind-protect
+         (progn
+           (when (and install-printer (not was-patched))
+             (install-printer-patch))
+           (format out "~&;;; lisp-case REPL (package: ~A, case-mode: ~S)~%"
+                   (package-name *package*)
+                   (package-case-mode *package*))
+           (force-output out)
+           (with-dialect-reader
+             (loop
+               (format out "~&~A[~(~A~)]> "
+                       (package-name *package*)
+                       (package-case-mode *package*))
+               (force-output out)
+               (multiple-value-bind (form read-ok)
+                   (handler-case
+                       (values (eclector.reader:read in nil eof) t)
+                     (error (e)
+                       (format out "~&Reader error: ~A~%" e)
+                       (force-output out)
+                       (values nil nil)))
+                 (when read-ok
+                   (when (eq form eof)
+                     (terpri out)
+                     (force-output out)
+                     (return nil))
+                   (handler-case
+                       (let ((results (multiple-value-list (eval form))))
+                         (dolist (val results)
+                           (prin1 val out)
+                           (terpri out))
+                         (force-output out))
+                     (error (e)
+                       (format out "~&Evaluation error: ~A~%" e)
+                       (force-output out))))))))
+      (when (and install-printer (not was-patched))
+        (uninstall-printer-patch)))))
+
+(defvar *original-repl-read-form-fun*
+  (if (boundp '*original-repl-read-form-fun*)
+      *original-repl-read-form-fun*
+      (if (and (boundp 'sb-int:*repl-read-form-fun*)
+               sb-int:*repl-read-form-fun*)
+          sb-int:*repl-read-form-fun*
+          (if (fboundp 'sb-impl::repl-read-form-fun)
+              #'sb-impl::repl-read-form-fun
+              nil))))
+
+(defun install-repl-patch ()
+  "Optional, unofficial SBCL-only hook that configures SB-INT:*REPL-READ-FORM-FUN*
+   to read forms using WITH-DIALECT-READER. May change across SBCL versions."
+  (unless (and (boundp 'sb-int:*repl-read-form-fun*)
+               (fboundp 'sb-impl::repl-read-form-fun))
+    (error "SBCL REPL internals (sb-int:*repl-read-form-fun* / sb-impl::repl-read-form-fun) not found"))
+  (setf sb-int:*repl-read-form-fun*
+        (lambda (in out)
+          (declare (ignore out))
+          (with-dialect-reader
+            (let ((eof (list :eof)))
+              (let ((form (eclector.reader:read in nil eof)))
+                (if (eq form eof)
+                    (sb-ext:exit)
+                    form))))))
+  t)
+
+(defun uninstall-repl-patch ()
+  "Restore SBCL's original SB-INT:*REPL-READ-FORM-FUN*."
+  (when (and (boundp 'sb-int:*repl-read-form-fun*)
+             *original-repl-read-form-fun*)
+    (setf sb-int:*repl-read-form-fun* *original-repl-read-form-fun*))
+  t)
