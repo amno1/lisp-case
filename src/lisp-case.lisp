@@ -1,0 +1,425 @@
+;;;; lisp-case.lisp
+;;;; A case-sensitive dialect on top of ANSI SBCL, via Eclector.
+;;;;
+;;;; Strategy: all case sensitivity lives at the read/print boundary.
+;;;; The compiler, FASL format, CLOS, and package system are untouched.
+
+(defpackage :lisp-case
+  (:nicknames :dialect)
+  (:use :cl)
+  (:export #:defpackage* #:in-package*
+           #:package-case-mode #:*package-case-modes*
+           #:read-from-string* #:eval* #:compile-file* #:load*
+           #:defstruct* #:print-dialect-symbol
+           #:register-resolution #:register-compatibility-package
+           #:dialect-client #:make-dialect-client
+           #:with-dialect-reader
+           #:*resolution-table*
+           #:*original-output-symbol*
+           #:install-printer-patch
+           #:uninstall-printer-patch
+           #:print-dialect-symbol-full
+           #:lisp-case-output-symbol))
+
+(defpackage :lisp-case.loop-keywords
+  (:use)
+  (:documentation "Dedicated home package for standard LOOP keywords to avoid COMMON-LISP pollution."))
+
+(in-package :lisp-case)
+
+;;; =============================================================
+;;; 1. Per-package case mode
+;;; =============================================================
+
+(defvar *package-case-modes* (make-hash-table :test 'eq))
+
+(defun package-case-mode (package)
+  (gethash (find-package package) *package-case-modes* :legacy))
+
+(defun (setf package-case-mode) (mode package)
+  (check-type mode (member :legacy :dialect))
+  (setf (gethash (find-package package) *package-case-modes*) mode))
+
+(defmacro defpackage* (name &body options)
+  "Like CL:DEFPACKAGE but accepts (:case-mode :legacy | :dialect).
+   :legacy is the default, so existing packages need no change.
+   Note: Designed for SBCL where CL:DEFPACKAGE creates the package
+   at compile time."
+  (let ((mode (or (second (assoc :case-mode options)) :legacy))
+        (cl-options (remove :case-mode options :key #'car)))
+    `(progn
+       (cl:defpackage ,name ,@cl-options)
+       (eval-when (:compile-toplevel :load-toplevel :execute)
+         (setf (package-case-mode ',name) ,mode)))))
+
+(defmacro in-package* (name) `(cl:in-package ,name))
+
+;;; =============================================================
+;;; 2. Resolution table: lowercase token -> symbol
+;;; =============================================================
+
+(defvar *resolution-table* (make-hash-table :test 'equal))
+
+(defun register-resolution (lower-name symbol)
+  (setf (gethash lower-name *resolution-table*) symbol))
+
+(defun register-compatibility-package (package-designator)
+  "Make PACKAGE's external symbols reachable by lowercase spelling."
+  (let ((pkg (find-package package-designator)))
+    (do-external-symbols (s pkg)
+      (let* ((key (string-downcase (symbol-name s)))
+             (existing (gethash key *resolution-table*)))
+        (cond
+          ((or (null existing) (eq existing s))
+           (register-resolution key s))
+          (t
+           (warn "Symbol conflict registering ~A: key '~A' already resolves to ~S, ignoring ~S"
+                 package-designator key existing s)))))))
+
+;; Seed with all external COMMON-LISP symbols.
+(do-external-symbols (s :common-lisp)
+  (register-resolution (string-downcase (symbol-name s)) s))
+
+;; Seed with lambda-list keywords (&key, &optional, &rest, &body, etc.)
+(dolist (s cl:lambda-list-keywords)
+  (register-resolution (string-downcase (symbol-name s)) s))
+
+;; Seed with standard LOOP macro keywords in dedicated package to avoid COMMON-LISP pollution.
+(dolist (name '("for" "in" "on" "do" "collect" "collecting" "append" "appending"
+                "when" "unless" "if" "then" "else" "and" "or" "return"
+                "finally" "initially" "while" "until" "repeat" "across" "being"
+                "each" "the" "as" "with" "by" "from" "to" "below" "above"
+                "sum" "summing" "count" "counting" "maximize" "minimize"
+                "hash-key" "hash-value" "of" "using"))
+  (let ((sym (or (find-symbol (string-upcase name) :common-lisp)
+                 (intern (string-upcase name) :lisp-case.loop-keywords))))
+    (register-resolution name sym)))
+
+;;; =============================================================
+;;; 3. Eclector client and escape capture
+;;; =============================================================
+
+(defclass dialect-client () ())
+
+(defvar *dialect-client* (make-instance 'dialect-client))
+
+(defvar *current-escape-ranges* nil
+  "Bound during INTERPRET-TOKEN to carry ESCAPE-RANGES into INTERPRET-SYMBOL.
+   NIL means the token was unescaped; a non-NIL list of (start . end)
+   ranges means at least part of the token was escaped.")
+
+(defmethod eclector.reader:interpret-token :around
+    ((client dialect-client) input-stream token escape-ranges)
+  (let ((*current-escape-ranges* escape-ranges))
+    (call-next-method)))
+
+;;; =============================================================
+;;; 4. Helpers
+;;; =============================================================
+
+(defun char-escaped-p (index ranges)
+  (some (lambda (range)
+          (and (<= (car range) index) (< index (cdr range))))
+        ranges))
+
+(defun apply-case-to-unescaped (string ranges case-fn)
+  "Apply CASE-FN only to characters not covered by RANGES.
+   ESCAPE-RANGES indices are character indices into STRING."
+  (let ((result (copy-seq string)))
+    (loop for i from 0 below (length result)
+          do (unless (char-escaped-p i ranges)
+               (setf (char result i) (funcall case-fn (char result i)))))
+    result))
+
+(defun canonical-package-indicator (indicator)
+  "Resolve INDICATOR to an actual package name string for legacy dispatch.
+   :current, :keyword, and nil are passed through because Eclector's
+   underlying methods handle those special indicators directly."
+  (cond
+    ((member indicator '(nil :current :keyword)) indicator)
+    (t
+     (let ((pkg (or (find-package indicator)
+                    (find-package (string-upcase indicator)))))
+       (if pkg (package-name pkg) indicator)))))
+
+(defun package-mode-for-indicator (package-indicator)
+  (cond
+    ((eq package-indicator :current) (package-case-mode *package*))
+    ((eq package-indicator :keyword) :legacy)
+    ((null package-indicator) (package-case-mode *package*))
+    (t (let ((pkg (or (find-package package-indicator)
+                      (find-package (string-upcase package-indicator)))))
+         (if pkg (package-case-mode pkg) :legacy)))))
+
+;;; =============================================================
+;;; 5. Dialect resolver
+;;; =============================================================
+
+(defun resolve-dialect-symbol (package-indicator symbol-name internp)
+  (let ((package (cond ((eq package-indicator :current) *package*)
+                       ((eq package-indicator :keyword) (find-package :keyword))
+                       (t (or (find-package package-indicator)
+                              (find-package (string-upcase package-indicator))
+                              (error "No package named ~A" package-indicator))))))
+    (cond
+      ;; All-lowercase / no uppercase: try registry, exact symbol, inherited legacy symbol.
+      ((notany #'upper-case-p symbol-name)
+       (or (gethash symbol-name *resolution-table*)
+           (multiple-value-bind (s status) (find-symbol symbol-name package)
+             (declare (ignore status))
+             (when s s))
+           (multiple-value-bind (s status) (find-symbol (string-upcase symbol-name) package)
+             (when (and s (eq status :inherited)
+                        (eq (package-case-mode (symbol-package s)) :legacy))
+               s))
+           (if internp
+               (intern symbol-name package)
+               (multiple-value-bind (s status) (find-symbol symbol-name package)
+                 (declare (ignore status))
+                 (if s s (error "Symbol ~A not found in ~A" symbol-name package))))))
+      ;; Mixed or uppercase: intern exactly if internp.
+      (t (if internp
+             (intern symbol-name package)
+             (multiple-value-bind (s status) (find-symbol symbol-name package)
+               (declare (ignore status))
+               (if s s (error "Symbol ~A not found in ~A" symbol-name package))))))))
+
+;;; =============================================================
+;;; 6. INTERPRET-SYMBOL: the resolver method
+;;; =============================================================
+
+(defmethod eclector.reader:interpret-symbol
+    ((client dialect-client) input-stream package-indicator symbol-name internp)
+  (let* ((escape-p (not (null *current-escape-ranges*)))
+         (mode (package-mode-for-indicator package-indicator)))
+    (cond
+      ;; Uninterned symbols (#:foo). Fall back to current package mode.
+      ((null package-indicator)
+       (make-symbol (if (or escape-p (eq mode :dialect))
+                        symbol-name
+                        (apply-case-to-unescaped symbol-name *current-escape-ranges* #'char-upcase))))
+      ;; Keywords: exact match first for identity stability, then legacy uppercase fallback, then intern exact.
+      ((eq package-indicator :keyword)
+       (if escape-p
+           (intern symbol-name :keyword)
+           (if (notany #'upper-case-p symbol-name)
+               (or (find-symbol symbol-name :keyword)
+                   (find-symbol (string-upcase symbol-name) :keyword)
+                   (intern symbol-name :keyword))
+               (intern symbol-name :keyword))))
+      ;; Legacy packages: stock upcasing, but preserve escapes.
+      ((eq mode :legacy)
+       (let ((canon (canonical-package-indicator package-indicator)))
+         (call-next-method client input-stream canon
+                           (if escape-p
+                               symbol-name
+                               (apply-case-to-unescaped symbol-name *current-escape-ranges* #'char-upcase))
+                           internp)))
+      ;; Dialect packages: run the resolver.
+      (:dialect
+       (if escape-p
+           (let ((canon (canonical-package-indicator package-indicator)))
+             (call-next-method client input-stream canon symbol-name internp))
+           (resolve-dialect-symbol package-indicator symbol-name internp))))))
+
+;;; =============================================================
+;;; 7. Readtable and reader macro
+;;; =============================================================
+
+(defun make-dialect-readtable ()
+  "Return an Eclector readtable with :preserve case. The resolver performs all
+   case conversion itself, so Eclector must not upcase tokens."
+  (let ((rt (eclector.readtable:copy-readtable eclector.reader:*readtable*)))
+    (setf (eclector.readtable:readtable-case rt) :preserve)
+    rt))
+
+(defvar *dialect-readtable* (make-dialect-readtable))
+
+(defvar *preserve-readtable*
+  (let ((rt (copy-readtable nil)))
+    (setf (readtable-case rt) :preserve)
+    rt))
+
+(defmacro with-dialect-reader (&body body)
+  "Evaluate BODY with Eclector reading under the dialect client and
+   a :preserve readtable."
+  `(let ((*readtable* *preserve-readtable*)
+         (eclector.reader:*readtable* *dialect-readtable*)
+         (eclector.reader:*client* *dialect-client*))
+     ,@body))
+
+;;; =============================================================
+;;; 8. Entry points
+;;; =============================================================
+
+(defun read-from-string* (string &key (package *package*) (start 0) end)
+  "Read a form from STRING using Eclector with dialect semantics.
+   Returns (values form position)."
+  (with-dialect-reader
+    (let ((*package* (find-package package)))
+      (let (pos)
+        (let ((form (with-input-from-string (s string :start start :end end :index pos)
+                      (eclector.reader:read s nil nil))))
+          (values form pos))))))
+
+(defun eval* (form-or-string &key (package *package*))
+  (let ((*package* (find-package package)))
+    (eval (if (stringp form-or-string)
+              (read-from-string* form-or-string)
+              form-or-string))))
+
+(defun read-dialect-file-forms (stream)
+  "Read forms from STREAM under dialect reader, keeping *package* synchronized
+   when top-level DEFPACKAGE / DEFPACKAGE* / IN-PACKAGE forms are read."
+  (let ((eof (list :eof))
+        (forms nil))
+    (with-dialect-reader
+      (loop for form = (eclector.reader:read stream nil eof)
+            until (eq form eof)
+            do (push form forms)
+               (when (consp form)
+                 (let ((op (first form)))
+                   (when (symbolp op)
+                     (cond
+                       ((member (symbol-name op) '("DEFPACKAGE" "DEFPACKAGE*") :test #'string-equal)
+                        (eval form))
+                       ((member (symbol-name op) '("IN-PACKAGE" "IN-PACKAGE*") :test #'string-equal)
+                        (let* ((pkg-desig (second form))
+                               (pkg (or (find-package pkg-desig)
+                                        (find-package (string pkg-desig)))))
+                          (if pkg
+                              (setf *package* pkg)
+                              (error "Package ~S not found during reading" pkg-desig))))))))))
+    (nreverse forms)))
+
+(defun compile-file* (pathname &rest args)
+  "Read PATHNAME with Eclector, write the resolved forms to a temporary
+   ANSI-readable file, and compile that with CL:COMPILE-FILE. The FASL
+   is a normal ANSI FASL."
+  (let* ((output-file (getf args :output-file (compile-file-pathname pathname)))
+         (rest-args (let ((r (copy-list args)))
+                      (remf r :output-file)
+                      r))
+         (forms (let ((*package* *package*))
+                  (with-open-file (s pathname :direction :input)
+                    (read-dialect-file-forms s)))))
+    (uiop:with-temporary-file (:pathname tmp :direction :output
+                               :keep t :type "lisp")
+      (unwind-protect
+           (progn
+             (with-open-file (out tmp :direction :output :if-exists :supersede)
+               (let ((*print-readably* t)
+                     (*print-escape* t)
+                     (*print-pretty* nil)
+                     (*package* *package*))
+                 (dolist (form forms)
+                   (cl:prin1 form out)
+                   (terpri out)
+                   (when (consp form)
+                     (let ((op (first form)))
+                       (when (and (symbolp op)
+                                  (member (symbol-name op) '("IN-PACKAGE" "IN-PACKAGE*") :test #'string-equal))
+                         (let ((pkg-desig (second form)))
+                           (setf *package* (or (find-package pkg-desig)
+                                               (find-package (string pkg-desig))
+                                               *package*)))))))))
+             (let ((*readtable* (copy-readtable nil)))
+               (apply #'cl:compile-file tmp :output-file output-file rest-args)))
+        (uiop:delete-file-if-exists tmp)))))
+
+(defun load* (pathname &rest args)
+  "Load a FASL normally, or read and evaluate a dialect source file.
+   Like ANSI CL:LOAD, binds *package* and *readtable* dynamically so package
+   changes inside the file do not leak into the caller's environment."
+  (let* ((fasl-type (pathname-type (compile-file-pathname "dummy.lisp")))
+         (is-fasl (and (pathname-type pathname)
+                       (string-equal (pathname-type pathname) fasl-type))))
+    (if is-fasl
+        (apply #'cl:load pathname args)
+        (let* ((*package* *package*)
+               (*readtable* *readtable*)
+               (forms (with-open-file (s pathname :direction :input)
+                        (read-dialect-file-forms s))))
+          (dolist (form forms)
+            (eval form))))))
+
+;;; =============================================================
+;;; 9. Macro synthesis: DEFSTRUCT*
+;;; =============================================================
+
+(defun alias-generated (package dialect-name generated-name)
+  "If GENERATED-NAME is fbound in PACKAGE and DIALECT-NAME is not,
+   make DIALECT-NAME a function alias. Does not intern DIALECT-NAME unless
+   GENERATED-NAME exists and is fbound."
+  (let ((g (find-symbol generated-name package)))
+    (when (and g (fboundp g))
+      (let ((d (intern dialect-name package)))
+        (unless (fboundp d)
+          (setf (fdefinition d) (fdefinition g)))))))
+
+(defun alias-constructor (package dialect-name generated-name slot-names)
+  "Create DIALECT-NAME constructor alias to GENERATED-NAME, remapping keyword
+   arguments to match slot keywords case-insensitively. Does not intern
+   DIALECT-NAME unless GENERATED-NAME exists and is fbound."
+  (let ((g (find-symbol generated-name package)))
+    (when (and g (fboundp g))
+      (let ((d (intern dialect-name package))
+            (fn (fdefinition g))
+            (slot-keywords (mapcar (lambda (s)
+                                     (intern (symbol-name (if (consp s) (first s) s)) :keyword))
+                                   slot-names)))
+        (setf (fdefinition d)
+              (lambda (&rest args)
+                (let ((remapped
+                        (loop for (k v) on args by #'cddr
+                              for matched = (or (and (symbolp k)
+                                                     (find (symbol-name k) slot-keywords
+                                                           :key #'symbol-name
+                                                           :test #'string-equal))
+                                                k)
+                              collect matched collect v)))
+                  (apply fn remapped))))))))
+
+(defmacro defstruct* (name-or-options &rest slots)
+  "Call CL:DEFSTRUCT, then alias its generated helpers under dialect
+   names. Only supports bare symbol names; compound option forms like
+   (:conc-name ...) signal an error.
+   Note: Tailored for SBCL defstruct helper naming conventions."
+  (unless (symbolp name-or-options)
+    (error "defstruct* only supports bare symbol names (got ~S). Use standard CL:DEFSTRUCT with explicit helper names for compound forms."
+           name-or-options))
+  (let* ((pkg *package*)
+         (sn (symbol-name name-or-options))
+         (slot-names (mapcar (lambda (s) (if (consp s) (first s) s)) slots)))
+    `(progn
+       (cl:defstruct ,name-or-options ,@slots)
+       (eval-when (:compile-toplevel :load-toplevel :execute)
+         ,@(mapcar (lambda (slot)
+                     (let ((ss (string-downcase (string slot))))
+                       `(alias-generated ',pkg
+                                          ,(format nil "~a-~a" sn ss)
+                                          ,(format nil "~a-~a" sn (string slot)))))
+                    slot-names)
+         (alias-constructor ',pkg
+                            ,(format nil "make-~a" sn)
+                            ,(format nil "MAKE-~a" sn)
+                            ',slots)
+         (alias-generated ',pkg
+                          ,(format nil "~a-p" sn)
+                          ,(format nil "~a-P" sn))
+         (alias-generated ',pkg
+                          ,(format nil "copy-~a" sn)
+                          ,(format nil "COPY-~a" sn))))))
+
+;; Route lowercase "defstruct" and "defstruct*" through the dialect shadow.
+(register-resolution "defstruct" 'lisp-case:defstruct*)
+(register-resolution "defstruct*" 'lisp-case:defstruct*)
+
+;;; =============================================================
+;;; 10. Printer
+;;; =============================================================
+
+(defun print-dialect-symbol (symbol stream)
+  "Print SYMBOL so that reading it back under the dialect reader
+   yields the same symbol."
+  (print-dialect-symbol-full symbol (symbol-package symbol) stream))

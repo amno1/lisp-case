@@ -1,0 +1,310 @@
+;;;; tests.lisp
+;;;; Test suite for lisp-case reader and printer semantics.
+
+(lisp-case:defpackage* :lisp-case-test
+  (:use :cl :lisp-case)
+  (:case-mode :dialect)
+  (:export #:run-tests))
+
+(in-package :lisp-case-test)
+
+;; Ensure test packages exist at compile/load/read time
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (unless (find-package :legacy-pkg)
+    (defpackage* :legacy-pkg (:use :cl) (:case-mode :legacy)))
+  (unless (find-package :other-legacy)
+    (defpackage* :other-legacy (:use :cl) (:export #:foo) (:case-mode :legacy)))
+  (export (intern "FOO" :other-legacy) :other-legacy)
+  (unless (find-package :my-app)
+    (defpackage* :my-app (:use :cl :lisp-case) (:case-mode :dialect)))
+  (export (intern "foo" :my-app) :my-app)
+  (unless (find-package "MixedCasePkg")
+    (defpackage* "MixedCasePkg" (:use :cl :lisp-case) (:case-mode :dialect))))
+
+(defun count-package-symbols (package-designator)
+  "Count symbols present in PACKAGE-DESIGNATOR."
+  (let ((pkg (find-package package-designator))
+        (count 0))
+    (do-symbols (s pkg count)
+      (when (eq (symbol-package s) pkg)
+        (incf count)))))
+
+(defun run-tests-suite ()
+  (let ((*package* (find-package :lisp-case-test)))
+    ;; =========================================================
+    ;; A. Loop keywords (Blocker 1)
+    ;; =========================================================
+    ;; Non-colliding keywords (seeding to dedicated package):
+    (assert (eq (read-from-string* "for") (find-symbol "FOR" :lisp-case.loop-keywords)))
+    (assert (eq (read-from-string* "in") (find-symbol "IN" :lisp-case.loop-keywords)))
+    (assert (eq (read-from-string* "collect") (find-symbol "COLLECT" :lisp-case.loop-keywords)))
+    ;; Diagnostic check: CL package is not polluted with non-standard symbols
+    (assert (null (find-symbol "FOR" :common-lisp)) () "CL:FOR unexpectedly exists in this image")
+
+    ;; Colliding keywords (resolved through COMMON-LISP):
+    (assert (eq (read-from-string* "do") 'cl:do))
+    (assert (eq (read-from-string* "append") 'cl:append))
+    (assert (eq (read-from-string* "when") 'cl:when))
+    (assert (eq (read-from-string* "unless") 'cl:unless))
+
+    ;; Loop actually accepts both non-colliding and colliding keywords in lowercase:
+    (assert (equal (eval* "(loop for x in '(1 2 3) append (list x x))" :package :my-app)
+                   '(1 1 2 2 3 3)))
+    (assert (equal (eval* "(loop for x in '(1 2 3) when (oddp x) collect x)" :package :my-app)
+                   '(1 3)))
+    (assert (equal (eval* "(loop for x in '(1 2 3) unless (oddp x) collect x)" :package :my-app)
+                   '(2)))
+    (assert (equal (eval* "(loop for x in '(1 2 3) do (print x) collect x)" :package :my-app)
+                   '(1 2 3)))
+    (assert (equal (eval* "(loop for x in '(1 2) collect (if (oddp x) :odd :even))" :package :my-app)
+                   '(:odd :even)))
+
+    ;; =========================================================
+    ;; B. The dialect client is actually active
+    ;; =========================================================
+    (assert (eq (read-from-string* "car") 'cl:car))
+    (assert (not (eq (read-from-string* "car") '|car|)))
+    ;; Defstruct* is in the resolution table but not in COMMON-LISP:
+    (assert (eq (read-from-string* "defstruct") 'lisp-case:defstruct*))
+
+    ;; =========================================================
+    ;; C. Per-package mode isolation
+    ;; =========================================================
+    (assert (eq (read-from-string* "foo" :package :my-app) 'my-app::|foo|))
+    (assert (eq (read-from-string* "foo" :package :legacy-pkg) 'legacy-pkg::foo))
+    (assert (not (eq (read-from-string* "foo" :package :my-app)
+                     (read-from-string* "foo" :package :legacy-pkg))))
+    (assert (eq (read-from-string* "Foo" :package :my-app) 'my-app::|Foo|))
+    (assert (eq (read-from-string* "FOO" :package :my-app) 'my-app::|FOO|))
+
+    ;; =========================================================
+    ;; D. defstruct* compound forms (Blocker 2)
+    ;; =========================================================
+    (assert (eq (handler-case
+                    (eval* "(defstruct* (bad-user (:conc-name bu-)) name)" :package :my-app)
+                  (error (e) (declare (ignore e)) :errored)
+                  (:no-error (&rest args) (declare (ignore args)) :silently-broke))
+                :errored))
+
+    ;; =========================================================
+    ;; E. alias-generated pollution (Blocker 3)
+    ;; =========================================================
+    (eval* "(defstruct* user-data-2 name age)" :package :my-app)
+    (assert (fboundp 'my-app::|make-user-data-2|))
+    (assert (fboundp 'my-app::|user-data-2-p|))
+    (assert (fboundp 'my-app::|copy-user-data-2|))
+    (assert (fboundp 'my-app::|user-data-2-name|))
+
+    ;; Verify defstruct* constructor works as expected with remapped keywords
+    (let ((u2 (eval* "(make-user-data-2 :name \"Bob\" :age 42)" :package :my-app)))
+      (assert (string= (funcall (symbol-function 'my-app::|user-data-2-name|) u2) "Bob")))
+
+    ;; Rejecting compound defstruct* must not create or intern generated helpers
+    ;; We use a dedicated package :defstruct-test-pkg so counts are uncontaminated
+    (when (find-package :defstruct-test-pkg)
+      (delete-package :defstruct-test-pkg))
+    (defpackage* :defstruct-test-pkg (:use :cl :lisp-case) (:case-mode :dialect))
+    (let ((before (count-package-symbols :defstruct-test-pkg)))
+      (handler-case
+          (eval* "(defstruct* (compound-x (:conc-name cx-)) cx-slot)" :package :defstruct-test-pkg)
+        (error (e) (declare (ignore e)) nil))
+      ;; The reader interned the 3 tokens present in the source form: compound-x, cx-, cx-slot.
+      ;; The macro itself must not have generated/interned any helper functions.
+      (assert (= (count-package-symbols :defstruct-test-pkg) (+ before 3))))
+    (assert (null (find-symbol "compound-x-name" :defstruct-test-pkg)))
+    (assert (null (find-symbol "make-compound-x" :defstruct-test-pkg)))
+    (assert (null (find-symbol "compound-x-p" :defstruct-test-pkg)))
+    (assert (null (find-symbol "copy-compound-x" :defstruct-test-pkg)))
+
+    ;; An unbound generated name must never intern a dialect alias
+    (let ((before (count-package-symbols :my-app)))
+      (lisp-case::alias-generated :my-app "should-not-exist" "NON-EXISTENT-GENERATED-FUNCTION")
+      (assert (null (find-symbol "should-not-exist" :my-app)))
+      (assert (= before (count-package-symbols :my-app))))
+
+    ;; =========================================================
+    ;; F. Cross-package and mixed-mode forms
+    ;; =========================================================
+    ;; Qualified token in dialect package -> target package's mode
+    (assert (eq (read-from-string* "other-legacy:foo" :package :my-app)
+                'other-legacy::foo))
+
+    ;; Dialect package qualified -> its mode
+    (assert (eq (read-from-string* "my-app:foo" :package :legacy-pkg)
+                'my-app::|foo|))
+
+    ;; Mixed-mode form: legacy symbol, dialect symbol in the same form
+    (let ((form (read-from-string* "(list cl:car foo)" :package :my-app)))
+      (assert (eq (first form) 'cl:list))
+      (assert (eq (second form) 'cl:car))
+      (assert (eq (third form) 'my-app::|foo|)))
+
+    ;; Canonical package indicator resolution: "cl:car"
+    (assert (eq (read-from-string* "cl:car" :package :my-app) 'cl:car))
+
+    ;; =========================================================
+    ;; G. Escape behavior beyond the basics
+    ;; =========================================================
+    (assert (eq (read-from-string* "f\\oo") '|foo|))
+    (assert (eq (read-from-string* "|car|") '|car|))
+    (assert (not (eq (read-from-string* "|car|") 'cl:car)))
+
+    ;; Escaped qualified
+    (assert (eq (read-from-string* "my-app:|foo|" :package :legacy-pkg) 'my-app::|foo|))
+    (assert (eq (read-from-string* "my-app:\\f\\o\\o" :package :legacy-pkg) 'my-app::|foo|))
+
+    ;; Escaped keyword
+    (assert (eq (read-from-string* ":|foo|") :|foo|))
+    (assert (not (eq (read-from-string* ":|foo|") :foo)))
+
+    ;; Keyword resolution identity stability: exact match first
+    (assert (eq (read-from-string* ":foo") :|foo|))
+    ;; Simulate a legacy library creating :FOO afterwards
+    (intern "FOO" :keyword)
+    ;; :foo must still resolve to :|foo| (exact match takes priority over uppercase fallback)
+    (assert (eq (read-from-string* ":foo") :|foo|))
+    (assert (not (eq (read-from-string* ":foo") :foo)))
+
+    ;; =========================================================
+    ;; H. FASL portability (the README's strongest claim)
+    ;; =========================================================
+    (uiop:with-temporary-file (:pathname src :type "lisp")
+      (with-open-file (out src :direction :output :if-exists :supersede)
+        (write-line "(in-package :my-app)" out)
+        (write-line "(defun port-fn (x) (list x 'foo 'Foo 'FOO))" out))
+      (let ((fasl (compile-file* src :verbose nil)))
+        (assert (probe-file fasl))
+        ;; 1. In-image load test
+        (load* fasl)
+        (let ((result (eval* "(port-fn :bar)" :package :my-app)))
+          (assert (eq (first result) :|bar|))
+          (assert (eq (second result) 'my-app::|foo|))
+          (assert (eq (third result) 'my-app::|Foo|))
+          (assert (eq (fourth result) 'my-app::|FOO|))
+          (assert (not (eq (second result) (third result)))))
+        ;; 2. Cross-process test: verify FASL loads in a fresh pristine SBCL without lisp-case
+        (let ((cmd (list "sbcl" "--non-interactive" "--no-userinit"
+                         "--eval" "(defpackage :my-app (:use :cl))"
+                         "--eval" (format nil "(load ~S)" (namestring fasl))
+                         "--eval" "(let ((res (funcall (find-symbol \"port-fn\" :my-app) :test))) (assert (= (length res) 4)) (assert (string= (symbol-name (second res)) \"foo\")) (assert (string= (symbol-name (third res)) \"Foo\")) (assert (string= (symbol-name (fourth res)) \"FOO\")))")))
+          (multiple-value-bind (out err exit-code)
+              (uiop:run-program cmd :output :string :error-output :string :ignore-error-status t)
+            (assert (zerop exit-code) () "Fresh SBCL process failed to load portable FASL: ~A~%Output: ~A" err out)))
+        (uiop:delete-file-if-exists fasl))
+
+      ;; 3. Source file loading: dialect source is evaluated; *package* is dynamically isolated (matching ANSI CL:LOAD)
+      (uiop:with-temporary-file (:pathname src :type "lisp")
+        (with-open-file (out src :direction :output :if-exists :supersede)
+          (write-line "(in-package :my-app)" out)
+          (write-line "(defvar *load-test-var* 99)" out))
+        (let ((*package* (find-package :legacy-pkg)))
+          (load* src)
+          (assert (eq *package* (find-package :legacy-pkg)))
+          (assert (= (eval* "my-app::*load-test-var*") 99)))))
+
+    ;; =========================================================
+    ;; I. compile-file* keyword argument forwarding
+    ;; =========================================================
+    (uiop:with-temporary-file (:pathname src :type "lisp")
+      (with-open-file (out src :direction :output :if-exists :supersede)
+        (write-line "(in-package :my-app)" out)
+        (write-line "(defvar *x* 1)" out))
+      (let ((custom-out (merge-pathnames "custom.fasl" (uiop:temporary-directory))))
+        (unwind-protect
+             (progn
+               (compile-file* src :verbose nil :output-file custom-out)
+               (assert (probe-file custom-out)))
+          (uiop:delete-file-if-exists custom-out))))
+
+    ;; =========================================================
+    ;; J. Printer fast path and full coverage
+    ;; =========================================================
+    (unwind-protect
+         (progn
+           (install-printer-patch)
+
+           ;; Legacy package: fast path must produce identical output to stock
+           (let ((*package* (find-package :legacy-pkg)))
+             (assert (string= (prin1-to-string 'legacy-pkg::foo) "FOO"))
+             (assert (string= (prin1-to-string 'cl:car) "CAR")))
+
+           ;; Dialect package: CL symbols lowercase, user symbols escaped exact
+           (let ((*package* (find-package :my-app)))
+             (assert (string= (prin1-to-string 'cl:car) "car"))
+             (assert (string= (prin1-to-string 'my-app::|foo|) "|foo|"))
+             (assert (string= (prin1-to-string 'my-app::|FOO|) "|FOO|")))
+
+           ;; Round-trip every shape
+           (dolist (form '("car" "foo" "Foo" "FOO" "|car|" ":test" ":|foo|" "#:|x|"))
+             (let ((sym (read-from-string* form :package :my-app)))
+               (let ((round-trip (read-from-string* (prin1-to-string sym) :package :my-app)))
+                 (if (null (symbol-package sym))
+                     (progn
+                       (assert (null (symbol-package round-trip)))
+                       (assert (string= (symbol-name round-trip) (symbol-name sym))))
+                     (assert (eq round-trip sym))))))
+
+           ;; Mixed-case package prefix
+           (let ((sym (intern "bar" "MixedCasePkg")))
+             (let ((*package* (find-package :legacy-pkg)))
+               (assert (string= (prin1-to-string sym) "MixedCasePkg::|bar|"))))
+
+           ;; princ outputs characters of symbol-name without escapes (ANSI 22.1.3.3.2)
+           (let ((*package* (find-package :my-app)))
+             (assert (string= (princ-to-string 'cl:car) "CAR"))
+             (assert (string= (princ-to-string 'my-app::|foo|) "foo"))
+             (assert (string= (princ-to-string 'my-app::|Foo|) "Foo")))
+
+           ;; Package-local nicknames in printer (clean up in unwind-protect)
+           (let* ((pkg (find-package :legacy-pkg))
+                  (had-app-nickname (assoc "app" (sb-ext:package-local-nicknames pkg) :test #'string=)))
+             (unless had-app-nickname
+               (sb-ext:add-package-local-nickname "app" :my-app :legacy-pkg))
+             (unwind-protect
+                  (let ((*package* pkg))
+                    ;; foo is external in my-app, so it gets single colon
+                    (assert (string= (prin1-to-string 'my-app::|foo|) "app:|foo|"))
+                    ;; an internal symbol in my-app gets double colon
+                    (let ((internal-sym (intern "internal-sym" :my-app)))
+                      (assert (string= (prin1-to-string internal-sym) "app::|internal-sym|"))))
+               (unless had-app-nickname
+                 (sb-ext:remove-package-local-nickname "app" :legacy-pkg)))))
+
+      (uninstall-printer-patch))))
+
+(defun run-tests ()
+  "Run the entire dialect test suite with isolation and idempotence checks."
+  (let ((was-patched (eq (fdefinition 'sb-impl::output-symbol)
+                         #'lisp-case:lisp-case-output-symbol)))
+    (unwind-protect
+         (progn
+           (format t "Running lisp-case test suite (Sections A-K)...~%")
+           ;; First run: un-muffled so any unexpected warnings/conflicts surface
+           (run-tests-suite)
+           ;; Verify K: printer is unpatched after run
+           (assert (eq (fdefinition 'sb-impl::output-symbol)
+                       lisp-case::*original-output-symbol*)
+                   () "sb-impl::output-symbol was not restored after run-tests-suite")
+           ;; Verify K: package-local nicknames are cleaned up
+           (assert (null (sb-ext:package-local-nicknames (find-package :legacy-pkg)))
+                   () "Package-local nicknames for LEGACY-PKG were not cleaned up")
+
+           ;; Verify K: idempotence (running twice must succeed)
+           ;; On repeat run, muffle redefinition warnings from re-evaluating defstruct/defun
+           (format t "Verifying idempotence: running test suite a second time...~%")
+           (handler-bind ((warning (lambda (w)
+                                     (when (search "redefining" (princ-to-string w) :test #'char-equal)
+                                       (muffle-warning w)))))
+             (run-tests-suite))
+           (assert (eq (fdefinition 'sb-impl::output-symbol)
+                       lisp-case::*original-output-symbol*)
+                   () "sb-impl::output-symbol was not restored on second run")
+           (assert (null (sb-ext:package-local-nicknames (find-package :legacy-pkg)))
+                   () "Package-local nicknames for LEGACY-PKG were not cleaned up on second run")
+
+           (format t "All dialect tests (A-K) passed successfully.~%")
+           t)
+      ;; Restore caller's prior printer patch state
+      (if was-patched
+          (install-printer-patch)
+          (uninstall-printer-patch)))))

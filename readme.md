@@ -1,0 +1,130 @@
+# lisp-case
+
+> Own the case.
+
+Welcome to `lisp-case`. This is a cold case worth reopening. It's also a case-sensitive dialect of Common Lisp that operates entirely at the lexical boundary. 
+
+It provides a case-preserving, case-sensitive dialect where `foo`, `Foo`, and `FOO` are three different symbols. The architecture is split in two: an implementation-independent reader built on top of Eclector, and an implementation-specific printer patch. While it is unfortunately impossible to achieve true WYSIWYG case-sensitivity without poking into printer internals, we can do it entirely from an external package, so we don't need to fork a Lisp implementation.
+
+The goal is to avoid hacking the FASL format, and stay 100% backwards compatible at the source level so we don't break external libraries. In other words, Quicklisp should keep working after we load this into our image. 
+
+The investigation leading to this work revealed [modern-mode in Allegro Lisp](https://franz.com/support/documentation/case.html "Allegro CL Case Modes"), which addresses the same problem, but does so with a massive intrusion into the Lisp runtime. But I do warmly suggest reading that page as a good evidence of the problems which we have to address and reasons for doing this. Personally, I wish to implement a case-sensitive Lisp dialect (Emacs Lisp) on top of Common Lisp.
+
+## Features
+
+This library implements **case-sensitivity per package** which means `foo`, `Foo`, and `FOO` are distinct symbols and it is controllable per package. 
+
+The reader emits **ANSI-compatible output**, which means standard Common Lisp symbols work as you would expect them after the reader phase. The reader maps `car` to `CL:CAR` before the compiler ever sees it. Thus the compiler, CLOS, the package system, and the FASL loader remain completely untouched.
+
+This is also relatively efficient since it incurs **zero runtime cost** since all the translation happens at read and print time. Compiled code runs at native ANSI speed. Reading is slightly more expensive, so if you call Lisp reader at runtime it is also slightly more expensive and printing is a bit more expensive.
+
+To be as least intrusive as possible, the **legacy is the default**. Every existing package stays in `:upcase` mode unless it explicitly opts in.
+
+Since we don't touch the compiler and compilation mode, **FASL files stay portable**. Compiled dialect code saves a standard ANSI FASL which I think is important since no weird mode bits or load-time translation layers are required, which simplifies things considerably.
+
+The WYSIWYG printing guarantee is provided by `prin1` (and `print`, `format ~S`), which outputs lowercase for standard CL symbols in dialect mode (`car` rather than `CAR`) and escaped exact case for dialect symbols (`|foo|`, `|Foo|`). In accordance with ANSI CL 22.1.3.3.2, `princ` (and `format ~A`) outputs the characters of the symbol's `symbol-name` without package prefixes or vertical-bar delimiters (`CAR` for `cl:car`, `foo` for `|foo|`).
+
+## REPL Scope and Usage
+
+The dialect reader applies to `read-from-string*`, `compile-file*`, and `load*`. The host REPL reads with the standard ANSI reader unless you evaluate forms with `(eval* ...)` or wrap interactive sessions in `with-dialect-reader`. This keeps the dialect reader portable and implementation-independent, avoiding fragile host-specific top-level REPL hooks. Like standard ANSI `CL:LOAD`, `load*` dynamically binds `*package*` and `*readtable*` around file evaluation, so `in-package` forms within a loaded file take effect while evaluating that file without leaking into the caller's ambient session.
+
+## How it works
+
+The trick is in the reader. The Lisp compiler processes the form after reader has finished with it. It is really an AST processor that resolves symbols by symbol identity. It doesn't care how a symbol was spelled in the source text which is what we are trying to exploit here.
+
+If we do all the case translation in the reader, the compiler only ever sees ordinary symbols. That is what "own the case" is here: the package owns the policy, the reader owns the mechanism, and the runtime doesn't even know we're here. It means, we can resolve each symbol token based strictly on the **case mode of its target package**:
+
+| Token                | :legacy package      | :dialect package     |
+|----------------------|----------------------|----------------------|
+| `car`                | `CL:CAR`             | `CL:CAR`             |
+| `foo`                | `FOO`                | `\|foo\|`            |
+| `Foo`                | `FOO`                | `\|Foo\|`            |
+| `FOO`                | `FOO`                | `FOO`                |
+| `\|car\|`            | `\|car\|`            | `\|car\|`            |
+| `&key`               | `CL:&KEY`            | `CL:&KEY`            |
+| `&optional`          | `CL:&OPTIONAL`       | `CL:&OPTIONAL`       |
+| `for`                | `FOR`                | `LISP-CASE.LOOP-KEYWORDS::FOR`   |
+| `in`                 | `IN`                 | `LISP-CASE.LOOP-KEYWORDS::IN`    |
+| `collect`            | `COLLECT`            | `LISP-CASE.LOOP-KEYWORDS::COLLECT`|
+| `:test`              | `:TEST`              | `:TEST`              |
+| `:foo`               | `:FOO`               | `:\|foo\|`           |
+| `alexandria:flatten` | `ALEXANDRIA:FLATTEN` | `ALEXANDRIA:FLATTEN` |
+
+Standard Common Lisp names, lambda-list keywords (`&key`, `&optional`, `&rest`, etc.), and standard `LOOP` macro keywords resolve through a static lookup table, meaning we can type `car`, `defun`, `&key`, and `loop for x in xs collect x` in lowercase and they just work. Loop keywords are interned in a dedicated `LISP-CASE.LOOP-KEYWORDS` package (or resolved from `COMMON-LISP` if already standard CL symbols like `do`, `when`, `unless`, `if`) to avoid polluting the `COMMON-LISP` package. User names intern exactly as we write them. An explicitly escaped token (`|...|` or `\`) bypasses the resolver entirely and interns exactly. Dialect macros like `defpackage*` and `in-package*` resolve seamlessly through the resolver's inherited-symbol fallback when `(:use :lisp-case)` is present.
+
+Package modes default to `:legacy` so are backward compatible by default. To use this dialect in a package, opt in:
+
+```lisp
+(lisp-case:defpackage* :my-app
+  (:use :cl :lisp-case)
+  (:case-mode :dialect))
+```
+
+## Printer Hook
+
+Loading `lisp-case` does not modify SBCL's internal printer until you explicitly activate it:
+
+```lisp
+(lisp-case:install-printer-patch)
+```
+
+To revert to the stock SBCL printer at any time:
+
+```lisp
+(lisp-case:uninstall-printer-patch)
+```
+
+When active, dialect symbols print case-sensitively, preserving mixed-case package prefixes and local nicknames, while standard CL symbols print lowercase in dialect packages. In `:legacy` packages, the printer uses a zero-overhead fast-path fallback to stock SBCL printing. The test suite verifies this hook and cleans up afterwards, leaving the host image in its original unpatched state.
+
+## Example
+
+```lisp
+(in-package* :my-app)
+
+(defstruct* user-data
+  name
+  age)
+
+(make-user-data :name "Alice" :age 30)
+;; => #S(USER-DATA :NAME "Alice" :AGE 30)
+
+(user-data-name (make-user-data :name "Bob"))
+;; => "Bob"
+
+(eq 'foo 'Foo)
+;; => NIL
+
+(defun add-keys (&key ((:a a) 1) ((:b b) 2))
+  (+ a b))
+
+(add-keys :a 10 :b 20)
+;; => 30
+
+(loop for x in '(1 2 3) collect (* x 10))
+;; => (10 20 30)
+```
+
+Because macros like `defstruct` synthesize new symbols via string concatenation, `defstruct*` (part of our `dialect-cl` compatibility layer) intercepts that generation so the accessors and constructors get the right case and accept both case styles for keyword arguments. `defstruct*` covers standard bare-name `defstruct` forms; for compound forms with custom options (`:constructor`, `:conc-name`, etc.), explicit helper names are recommended.
+
+## Status
+
+This is a working prototype.
+
+* [x] Per-package case modes
+* [x] Eclector-based reader with escape preservation
+* [x] Static resolution table for `CL`, lambda-list keywords, loop keywords, and compatibility packages
+* [x] `defstruct*` macro-synthesis fix
+* [x] Dialect-aware printer with SBCL core hook
+* [x] `read-from-string*`, `compile-file*`, `load*`
+* [ ] Full `dialect-cl` shadow library
+* [x] Printer integration into SBCL's symbol printer via `(install-printer-patch)`
+* [x] Round-trip print/read consistency
+
+## Requirements
+
+* **SBCL** (tested on SBCL 2.6.x) - required for the printer hook (`sb-impl::output-symbol`) and package-local nickname introspection.
+* **[Eclector](https://github.com/s-expressionists/Eclector)** (via Quicklisp) - required for custom reader token interpretation.
+
+## License
+
+GPL-3.0-or-later.
