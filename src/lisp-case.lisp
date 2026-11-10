@@ -221,7 +221,15 @@
        (if (and (not escape-p)
                 (eq package-indicator :current)
                 (member symbol-name '("defpackage*" "in-package*") :test #'string-equal))
-           (gethash (string-downcase symbol-name) *resolution-table*)
+           (multiple-value-bind (sym present-p)
+               (gethash (string-downcase symbol-name) *resolution-table*)
+             (if present-p
+                 sym
+                 (call-next-method client input-stream :current
+                                   (apply-case-to-unescaped symbol-name
+                                                            *current-escape-ranges*
+                                                            #'char-upcase)
+                                   internp)))
            (let ((canon (canonical-package-indicator package-indicator)))
              (call-next-method client input-stream canon
                                (if escape-p
@@ -630,36 +638,38 @@
       (when (and install-printer (not was-patched))
         (uninstall-printer-patch)))))
 
+(defvar *repl-patch-installed* nil
+  "T when INSTALL-REPL-PATCH has installed the dialect reader hook.")
+
 (defvar *original-repl-read-form-fun*
   (if (boundp '*original-repl-read-form-fun*)
       *original-repl-read-form-fun*
-      (if (and (boundp 'sb-int:*repl-read-form-fun*)
-               sb-int:*repl-read-form-fun*)
+      (if (boundp 'sb-int:*repl-read-form-fun*)
           sb-int:*repl-read-form-fun*
-          (if (fboundp 'sb-impl::repl-read-form-fun)
-              #'sb-impl::repl-read-form-fun
-              nil))))
+          nil)))
 
 (defun install-repl-patch ()
   "Optional, unofficial SBCL-only hook that configures SB-INT:*REPL-READ-FORM-FUN*
-   to read forms using WITH-DIALECT-READER. May change across SBCL versions."
-  (unless (and (boundp 'sb-int:*repl-read-form-fun*)
-               (fboundp 'sb-impl::repl-read-form-fun))
-    (error "SBCL REPL internals (sb-int:*repl-read-form-fun* / sb-impl::repl-read-form-fun) not found"))
+   to read forms using WITH-DIALECT-READER. Signals END-OF-FILE on EOF.
+   May change across SBCL versions."
+  (unless (boundp 'sb-int:*repl-read-form-fun*)
+    (error "SBCL REPL internal sb-int:*repl-read-form-fun* is not bound in this image"))
+  (unless *repl-patch-installed*
+    (unless sb-int:*repl-read-form-fun*
+      (error "Cannot install REPL patch: sb-int:*repl-read-form-fun* is NIL and cannot be restored later"))
+    (setf *original-repl-read-form-fun* sb-int:*repl-read-form-fun*)
+    (setf *repl-patch-installed* t))
   (setf sb-int:*repl-read-form-fun*
         (lambda (in out)
           (declare (ignore out))
           (with-dialect-reader
-            (let ((eof (list :eof)))
-              (let ((form (eclector.reader:read in nil eof)))
-                (if (eq form eof)
-                    (sb-ext:exit)
-                    form))))))
+            (eclector.reader:read in t nil))))
   t)
 
 (defun uninstall-repl-patch ()
-  "Restore SBCL's original SB-INT:*REPL-READ-FORM-FUN*."
-  (when (and (boundp 'sb-int:*repl-read-form-fun*)
-             *original-repl-read-form-fun*)
-    (setf sb-int:*repl-read-form-fun* *original-repl-read-form-fun*))
+  "Restore SBCL's original SB-INT:*REPL-READ-FORM-FUN* if previously installed."
+  (when *repl-patch-installed*
+    (when (boundp 'sb-int:*repl-read-form-fun*)
+      (setf sb-int:*repl-read-form-fun* *original-repl-read-form-fun*))
+    (setf *repl-patch-installed* nil))
   t)
