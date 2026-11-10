@@ -54,6 +54,9 @@
                      ((or (null (cdr mode-clause)) (cddr mode-clause))
                       (error "DEFPACKAGE*: (:case-mode) requires a single value (:legacy or :dialect), got ~S"
                              mode-clause))
+                     ((not (member (second mode-clause) '(:legacy :dialect)))
+                      (error "DEFPACKAGE*: :case-mode must be :legacy or :dialect, got ~S"
+                             (second mode-clause)))
                      (t (second mode-clause))))
          (cl-options (remove :case-mode options :key #'car)))
     `(progn

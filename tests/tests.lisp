@@ -86,12 +86,15 @@
                   'lisp-case:defpackage*))
       (assert (eq (read-from-string* "in-package*" :package :legacy-pkg)
                   'lisp-case:in-package*)))
-    ;; defpackage* with empty (:case-mode) signals an error
-    (assert (eq (handler-case
-                    (eval* "(defpackage* :bad-case-mode-pkg (:case-mode))" :package :my-app)
-                  (error () :errored)
-                  (:no-error (&rest r) (declare (ignore r)) :ok))
-                :errored))
+    ;; defpackage* with empty or invalid (:case-mode ...) signals an error at macroexpansion time
+    (dolist (bad-form '("(defpackage* :bad-case-mode-pkg (:case-mode))"
+                        "(defpackage* :bad-case-mode-pkg (:case-mode nil))"
+                        "(defpackage* :bad-case-mode-pkg (:case-mode \"dialect\"))"))
+      (assert (eq (handler-case
+                      (eval* bad-form :package :my-app)
+                    (error () :errored)
+                    (:no-error (&rest r) (declare (ignore r)) :ok))
+                  :errored)))
 
     ;; =========================================================
     ;; D. defstruct* compound forms and (:conc-name ...)
@@ -170,6 +173,21 @@
                              (list (gc-id g) (gc-created-at g) (gc-label g) (gc-extra g) (de-id g) (base-entity-id g)))"
                           :package :my-app)
                    '(77 8 "gc" :|ok| 77 77)))
+
+    ;; Mixed-case inherited slot through multi-level (:include ...) requires struct-all-slot-names
+    ;; to discover |MixedSlot| from the parent/grandparent description and alias md-mixedslot / mg-mixedslot
+    (eval* "(defstruct* (mixed-base (:conc-name mb-)) |MixedSlot|)" :package :my-app)
+    (eval* "(defstruct* (mixed-derived (:include mixed-base) (:conc-name md-)) plain)" :package :my-app)
+    (eval* "(defstruct* (mixed-grand (:include mixed-derived) (:conc-name mg-)) leaf)" :package :my-app)
+    (assert (fboundp 'my-app::|mb-mixedslot|))
+    (assert (fboundp 'my-app::|md-mixedslot|))
+    (assert (fboundp 'my-app::|mg-mixedslot|))
+    (assert (fboundp '(setf my-app::|mg-mixedslot|)))
+    (assert (equal (eval* "(let ((obj (make-mixed-grand :mixedslot 10 :plain 20 :leaf 30)))
+                             (setf (mg-mixedslot obj) 99)
+                             (list (mb-mixedslot obj) (md-mixedslot obj) (mg-mixedslot obj) (mg-plain obj) (mg-leaf obj)))"
+                          :package :my-app)
+                   '(99 99 99 20 30)))
 
     ;; (:conc-name nil) combined with (:include ...) generates bare slot accessors without prefix pollution
     (eval* "(defstruct* (bare-parent (:conc-name nil)) field-a)" :package :my-app)
