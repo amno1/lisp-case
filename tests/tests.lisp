@@ -445,7 +445,63 @@
     (eval* "(defgeneric total-score (x) (:method-combination +))" :package :my-app)
     (eval* "(defmethod total-score + ((x number)) x)" :package :my-app)
     (eval* "(defmethod total-score + ((x integer)) (* x 10))" :package :my-app)
-    (assert (= (eval* "(total-score 5)" :package :my-app) 55))))
+    (assert (= (eval* "(total-score 5)" :package :my-app) 55))
+
+    ;; =========================================================
+    ;; O. Standard Macros Verification: DEFTYPE, DEFSETF,
+    ;;    DEFINE-SETF-EXPANDER, DEFINE-COMPILER-MACRO,
+    ;;    DEFINE-SYMBOL-MACRO, DEFINE-MODIFY-MACRO, DEFMACRO
+    ;; =========================================================
+    ;; deftype
+    (eval* "(deftype small-int () '(integer 0 100))" :package :my-app)
+    (assert (eval* "(typep 50 'small-int)" :package :my-app))
+    (assert (not (eval* "(typep 200 'small-int)" :package :my-app)))
+
+    ;; defsetf (short form)
+    (eval* "(defun box-val (b) (car b))" :package :my-app)
+    (eval* "(defun set-box-val (b v) (setf (car b) v))" :package :my-app)
+    (eval* "(defsetf box-val set-box-val)" :package :my-app)
+    (assert (= (eval* "(let ((b (list 10))) (setf (box-val b) 25) (box-val b))" :package :my-app) 25))
+
+    ;; define-setf-expander
+    (eval* "(defun first-elem (lst) (car lst))" :package :my-app)
+    (eval* "(define-setf-expander first-elem (place &environment env)
+              (multiple-value-bind (dummies vals newval setter getter)
+                  (get-setf-expansion place env)
+                (declare (ignore newval setter))
+                (let ((store (gensym \"STORE\")))
+                  (values dummies
+                          vals
+                          (list store)
+                          `(progn (rplaca ,getter ,store) ,store)
+                          `(car ,getter)))))"
+           :package :my-app)
+    (assert (= (eval* "(let ((x (list 1 2))) (setf (first-elem x) 77) (first-elem x))" :package :my-app) 77))
+
+    ;; define-compiler-macro
+    (eval* "(defun cube-num (x) (* x x x))" :package :my-app)
+    (eval* "(define-compiler-macro cube-num (&whole form x)
+              (if (numberp x) (* x x x) form))"
+           :package :my-app)
+    (assert (= (eval* "(cube-num 3)" :package :my-app) 27))
+
+    ;; define-symbol-macro
+    (eval* "(defvar *backing-var* 123)" :package :my-app)
+    (eval* "(define-symbol-macro sym-alias *backing-var*)" :package :my-app)
+    (assert (= (eval* "sym-alias" :package :my-app) 123))
+    (assert (= (eval* "(let ((*backing-var* 456)) sym-alias)" :package :my-app) 456))
+
+    ;; define-modify-macro
+    (eval* "(define-modify-macro multf (factor) *)" :package :my-app)
+    (assert (= (eval* "(let ((n 6)) (multf n 7) n)" :package :my-app) 42))
+
+    ;; defmacro with &body and &environment
+    (eval* "(defmacro with-doubled-var ((var init) &body body &environment env)
+              (declare (ignore env))
+              `(let ((,var (* 2 ,init)))
+                 ,@body))"
+           :package :my-app)
+    (assert (= (eval* "(with-doubled-var (v 21) (+ v 1))" :package :my-app) 43))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
