@@ -68,6 +68,8 @@
     (assert (eq (read-from-string* "t" :package :my-app) 'cl:t))
     ;; Defstruct* is in the resolution table but not in COMMON-LISP:
     (assert (eq (read-from-string* "defstruct") 'lisp-case:defstruct*))
+    ;; eval* with a form (not string)
+    (assert (= (eval* '(+ 1 2)) 3))
 
     ;; =========================================================
     ;; C. Per-package mode isolation
@@ -78,6 +80,12 @@
                      (read-from-string* "foo" :package :legacy-pkg))))
     (assert (eq (read-from-string* "Foo" :package :my-app) 'my-app::|Foo|))
     (assert (eq (read-from-string* "FOO" :package :my-app) 'my-app::|FOO|))
+    ;; defpackage* and in-package* resolve in a legacy package via the resolver's bootstrap path
+    (let ((*package* (find-package :legacy-pkg)))
+      (assert (eq (read-from-string* "defpackage*" :package :legacy-pkg)
+                  'lisp-case:defpackage*))
+      (assert (eq (read-from-string* "in-package*" :package :legacy-pkg)
+                  'lisp-case:in-package*)))
     ;; defpackage* with empty (:case-mode) signals an error
     (assert (eq (handler-case
                     (eval* "(defpackage* :bad-case-mode-pkg (:case-mode))" :package :my-app)
@@ -345,6 +353,43 @@
              (assert (string= (princ-to-string 'my-app::|foo|) "foo"))
              (assert (string= (princ-to-string 'my-app::|Foo|) "Foo")))
 
+           ;; format ~A, ~S, ~W, ~:A, ~:S and *print-pretty* T in dialect and legacy packages
+           (let ((*package* (find-package :my-app))
+                 (g-sym (make-symbol "x")))
+             (assert (string= (format nil "~A" 'cl:car) "CAR"))
+             (assert (string= (format nil "~S" 'cl:car) "car"))
+             (assert (string= (format nil "~W" 'cl:car) "car"))
+             (assert (string= (format nil "~A" 'my-app::|foo|) "foo"))
+             (assert (string= (format nil "~S" 'my-app::|foo|) "|foo|"))
+             (assert (string= (format nil "~W" 'my-app::|foo|) "|foo|"))
+             (assert (string= (format nil "~A" 'my-app::|Foo|) "Foo"))
+             (assert (string= (format nil "~S" 'my-app::|Foo|) "|Foo|"))
+             (assert (string= (format nil "~W" 'my-app::|Foo|) "|Foo|"))
+             (assert (string= (format nil "~S" :test) ":TEST"))
+             (assert (string= (format nil "~S" :|foo|) ":|foo|"))
+             (assert (string= (format nil "~S" g-sym) "#:|x|"))
+             (assert (string= (format nil "~:A" nil) "()"))
+             (assert (string= (format nil "~:S" nil) "()"))
+             (assert (string= (format nil "~:S" 'cl:car) "car"))
+             ;; *print-pretty* T must also respect the dialect printer patch
+             (let ((*print-pretty* t))
+               (assert (string= (prin1-to-string 'cl:car) "car"))
+               (assert (string= (prin1-to-string 'my-app::|foo|) "|foo|"))
+               (assert (string= (prin1-to-string 'my-app::|Foo|) "|Foo|"))
+               (assert (string= (format nil "~W" 'cl:car) "car"))))
+
+           (let ((*package* (find-package :legacy-pkg))
+                 (g-sym (make-symbol "x")))
+             (assert (string= (format nil "~A" 'cl:car) "CAR"))
+             (assert (string= (format nil "~S" 'cl:car) "CAR"))
+             (assert (string= (format nil "~W" 'cl:car) "CAR"))
+             (assert (string= (format nil "~S" 'my-app::|foo|) "MY-APP:|foo|"))
+             (assert (string= (format nil "~S" :test) ":TEST"))
+             (assert (string= (format nil "~S" :|foo|) ":|foo|"))
+             (assert (string= (format nil "~S" g-sym) "#:|x|"))
+             (assert (string= (format nil "~:A" nil) "()"))
+             (assert (string= (format nil "~:S" nil) "()")))
+
            ;; Package-local nicknames in printer (clean up in unwind-protect)
            (let* ((pkg (find-package :legacy-pkg))
                   (had-app-nickname (assoc "app" (sb-ext:package-local-nicknames pkg) :test #'string=)))
@@ -589,6 +634,26 @@
         (assert (eq (eq (fdefinition 'sb-impl::output-symbol)
                         #'lisp-case:lisp-case-output-symbol)
                     was-patched))))
+
+    ;; install-repl-patch / uninstall-repl-patch idempotency and EOF signaling
+    (let ((orig sb-int:*repl-read-form-fun*))
+      (unwind-protect
+           (progn
+             (install-repl-patch)
+             (install-repl-patch) ; idempotent
+             (let ((*package* (find-package :my-app)))
+               (with-input-from-string (in "(defun patched-repl-fn (x) (car x))")
+                 (let ((form (funcall sb-int:*repl-read-form-fun* in *standard-output*)))
+                   (assert (equal form '(cl:defun my-app::|patched-repl-fn| (my-app::|x|) (cl:car my-app::|x|))))))
+               (with-input-from-string (in "")
+                 (assert (eq (handler-case
+                                 (funcall sb-int:*repl-read-form-fun* in *standard-output*)
+                               (end-of-file () :eof-signaled))
+                             :eof-signaled))))
+             (uninstall-repl-patch)
+             (uninstall-repl-patch)
+             (assert (eq sb-int:*repl-read-form-fun* orig)))
+        (uninstall-repl-patch)))
 
     ;; =========================================================
     ;; R. Polish: read-from-string* :allow-trailing and
