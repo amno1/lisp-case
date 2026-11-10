@@ -610,7 +610,7 @@
                          #'lisp-case:lisp-case-output-symbol)))
     (unwind-protect
          (progn
-           (format t "Running lisp-case test suite (Sections A-K)...~%")
+           (format t "Running lisp-case test suite (Sections A-R)...~%")
            ;; First run: un-muffled so any unexpected warnings/conflicts surface
            (run-tests-suite)
            ;; Verify K: printer is unpatched after run
@@ -634,7 +634,7 @@
            (assert (null (sb-ext:package-local-nicknames (find-package :legacy-pkg)))
                    () "Package-local nicknames for LEGACY-PKG were not cleaned up on second run")
 
-           (format t "All dialect tests (A-K) passed successfully.~%")
+           (format t "All dialect tests (A-R) passed successfully.~%")
            t)
       ;; Restore caller's prior printer patch state
       (if was-patched

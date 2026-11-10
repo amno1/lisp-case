@@ -133,7 +133,7 @@ This is a working prototype.
 * [x] Static resolution table for `CL`, lambda-list keywords, loop keywords, and compatibility packages
 * [x] `defstruct*` macro-synthesis fix
 * [x] Dialect-aware printer with SBCL core hook
-* [x] `read-from-string*`, `compile-file*`, `load*`
+* [x] `read-from-string*`, `compile-file*`, `load*`, `repl`
 * [x] Full `defstruct*` option set
 * [x] Printer integration into SBCL's symbol printer via `(install-printer-patch)`
 * [x] Round-trip print/read consistency
