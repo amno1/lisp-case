@@ -128,8 +128,32 @@ This is a working prototype.
 
 ## Requirements
 
-* **SBCL** (tested on SBCL 2.6.x) - required for the printer hook (`sb-impl::output-symbol`) and package-local nickname introspection.
-* **[Eclector](https://github.com/s-expressionists/Eclector)** (via Quicklisp) - required for custom reader token interpretation.
+* **SBCL 2.6.x (tested).** `lisp-case` is currently **SBCL-only**. Other implementations are welcome as ports — see **Porting notes** below.
+* **[Eclector](https://github.com/s-expressionists/Eclector)** (via Quicklisp) — required for custom reader token interpretation.
+
+## Porting notes
+
+The architecture is deliberately split into a portable core and an implementation-specific printer hook so that porting to another Common Lisp implementation only requires adapting a small surface area:
+
+* **Already portable (`src/lisp-case.lisp`):**
+  * The Eclector-based reader (`dialect-client`, `interpret-token`, `interpret-symbol`, `with-dialect-reader`).
+  * Per-package case modes (`defpackage*`, `in-package*`, `package-case-mode`).
+  * The static resolution table for `COMMON-LISP`, lambda-list keywords, and `LOOP` keywords.
+  * File compilation and loading (`read-from-string*`, `eval*`, `compile-file*`, `load*`).
+* **SBCL-specific (`src/printer.lisp` and `defstruct*` slot introspection):**
+  * **Printer hook (`sb-impl::output-symbol`):** Intercepts symbol printing so dialect symbols print case-sensitively and standard CL symbols print in lowercase when in a `:dialect` package.
+  * **Package-local nicknames (`sb-ext:package-local-nicknames`):** Used by the printer prefix generator to respect local package nicknames.
+  * **Structure slot introspection (`sb-kernel:find-defstruct-description`, `sb-int:info`):** Used by `defstruct*` to discover inherited slots for `(:include ...)` structures; a fallback to direct slot specifications is already built in.
+* **Target hooks on other implementations (contributions welcome):**
+  * **CCL (Clozure CL):** `ccl::write-pname` / `ccl::write-symbol` and `ccl:package-local-nicknames`.
+  * **ECL / ABCL / CLISP:** TBD — contributions welcome.
+* **ASDF system layout for ports:**
+  * `lisp-case.asd` can select implementation backends via `:if-feature`:
+    ```lisp
+    :components ((:file "lisp-case")
+                 (:file "printer-sbcl" :if-feature :sbcl)
+                 (:file "printer-ccl"  :if-feature :ccl))
+    ```
 
 ## License
 
