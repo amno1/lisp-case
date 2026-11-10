@@ -455,6 +455,13 @@
            (ctor-opts (remove-if-not (lambda (o) (eq (first o) :constructor)) options))
            (default-ctor-p (or (null ctor-opts)
                                (some (lambda (o) (null (cdr o))) ctor-opts)))
+           (pred-opt (assoc :predicate options))
+           (type-opt (assoc :type options))
+           (named-opt (assoc :named options))
+           (default-pred-p (and (or (null type-opt) named-opt)
+                                (or (null pred-opt) (null (cdr pred-opt)))))
+           (copier-opt (assoc :copier options))
+           (default-copier-p (or (null copier-opt) (null (cdr copier-opt))))
            (custom-kw-ctors nil)
            (rewritten-options
              (mapcar (lambda (o)
@@ -503,12 +510,14 @@
                                     ,(format nil "MAKE-~a" sn)
                                     ',slots
                                     ',struct-name)))
-           (alias-generated ',pkg
-                            ,(format nil "~a-p" sn)
-                            ,(format nil "~a-P" sn))
-           (alias-generated ',pkg
-                            ,(format nil "copy-~a" sn)
-                            ,(format nil "COPY-~a" sn)))))))
+           ,@(when default-pred-p
+               `((alias-generated ',pkg
+                                  ,(format nil "~a-p" sn)
+                                  ,(format nil "~a-P" sn))))
+           ,@(when default-copier-p
+               `((alias-generated ',pkg
+                                  ,(format nil "copy-~a" sn)
+                                  ,(format nil "COPY-~a" sn)))))))))
 
 ;; Route lowercase "defstruct" and "defstruct*" through the dialect shadow.
 (register-resolution "defstruct" 'lisp-case:defstruct*)

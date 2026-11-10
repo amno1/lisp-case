@@ -119,6 +119,18 @@
     (eval* "(defstruct* (no-ctor-struct (:constructor nil)) x)" :package :my-app)
     (assert (null (find-symbol "make-no-ctor-struct" :my-app)))
 
+    ;; (:predicate pred), (:predicate nil), (:copier copier), (:copier nil)
+    (eval* "(defstruct* (custom-pred-copier (:predicate is-cpc?) (:copier dup-cpc)) val)" :package :my-app)
+    (assert (fboundp 'my-app::|is-cpc?|))
+    (assert (fboundp 'my-app::|dup-cpc|))
+    (assert (null (find-symbol "custom-pred-copier-p" :my-app)))
+    (assert (null (find-symbol "copy-custom-pred-copier" :my-app)))
+    (assert (eval* "(let* ((orig (make-custom-pred-copier :val 42)) (c (dup-cpc orig))) (and (is-cpc? orig) (is-cpc? c) (= (custom-pred-copier-val c) 42)))" :package :my-app))
+
+    (eval* "(defstruct* (no-pred-copier (:predicate nil) (:copier nil)) val)" :package :my-app)
+    (assert (null (find-symbol "no-pred-copier-p" :my-app)))
+    (assert (null (find-symbol "copy-no-pred-copier" :my-app)))
+
     ;; =========================================================
     ;; E. alias-generated pollution (Blocker 3)
     ;; =========================================================
