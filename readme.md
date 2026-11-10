@@ -52,6 +52,12 @@ If we do all the case translation in the reader, the compiler only ever sees ord
 
 Standard Common Lisp names, lambda-list keywords (`&key`, `&optional`, `&rest`, etc.), and standard `LOOP` macro keywords resolve through a static lookup table, meaning we can type `car`, `defun`, `&key`, and `loop for x in xs collect x` in lowercase and they just work. Loop keywords are interned in a dedicated `LISP-CASE.LOOP-KEYWORDS` package (or resolved from `COMMON-LISP` if already standard CL symbols like `do`, `when`, `unless`, `if`) to avoid polluting the `COMMON-LISP` package. User names intern exactly as we write them. An explicitly escaped token (`|...|` or `\`) bypasses the resolver entirely and interns exactly. Dialect macros like `defpackage*` and `in-package*` resolve seamlessly through the resolver's inherited-symbol fallback when `(:use :lisp-case)` is present.
 
+### Macro symbol synthesis: why only `defstruct*` is shadowed
+
+An audit of the Common Lisp HyperSpec (CLHS) confirms that `defstruct` is the **only** standard Common Lisp macro that synthesizes new user-visible symbol names via string concatenation (`make-<name>`, `<name>-p`, `copy-<name>`, and `<name>-<slot>`). Under standard ANSI `cl:defstruct`, those fixed prefixes and suffixes are concatenated in uppercase (`MAKE-user-data`, `user-data-P`, `COPY-user-data`).
+
+All other standard defining macros — `defclass`, `define-condition`, `defgeneric`, `defmethod`, `deftype`, `define-compiler-macro`, `define-symbol-macro`, `define-modify-macro`, `defsetf`, `define-setf-expander`, and `defmacro` — take every user-visible class, condition, generic function, reader, writer, accessor, or expander symbol directly from the forms supplied by the programmer, without synthesizing new names behind the scenes. Consequently, `lisp-case` does not need a broader shadow macro bundle: routing `defstruct` to `defstruct*` in the resolution table is sufficient for the entire standard macro surface.
+
 Package modes default to `:legacy` so are backward compatible by default. To use this dialect in a package, opt in:
 
 ```lisp
@@ -104,7 +110,7 @@ When active, dialect symbols print case-sensitively, preserving mixed-case packa
 ;; => (10 20 30)
 ```
 
-Because macros like `defstruct` synthesize new symbols via string concatenation, `defstruct*` (part of our `dialect-cl` compatibility layer) intercepts that generation so the accessors and constructors get the right case and accept both case styles for keyword arguments. `defstruct*` covers standard bare-name `defstruct` forms; for compound forms with custom options (`:constructor`, `:conc-name`, etc.), explicit helper names are recommended.
+Because `defstruct` is the only standard macro that synthesizes new symbols via string concatenation, `defstruct*` intercepts that generation so the accessors, predicates, copiers, and constructors get the right case and accept both case styles for keyword arguments across the full option set (`:conc-name`, `:constructor`, `:predicate`, `:copier`, `:include`, `:default-initargs`, `:type`, `:named`, `:initial-offset`, `:print-object`, `:print-function`).
 
 ## Status
 
@@ -116,7 +122,7 @@ This is a working prototype.
 * [x] `defstruct*` macro-synthesis fix
 * [x] Dialect-aware printer with SBCL core hook
 * [x] `read-from-string*`, `compile-file*`, `load*`
-* [ ] Full `dialect-cl` shadow library
+* [x] Full `defstruct*` option set
 * [x] Printer integration into SBCL's symbol printer via `(install-printer-patch)`
 * [x] Round-trip print/read consistency
 
