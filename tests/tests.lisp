@@ -107,6 +107,18 @@
     (assert (fboundp 'my-app::|bare-slot-1|))
     (assert (= (eval* "(bare-slot-1 (make-bare-conc :bare-slot-1 77))" :package :my-app) 77))
 
+    ;; (:constructor name) and (:constructor name (arg-list)) and (:constructor nil)
+    (eval* "(defstruct* (custom-ctor-struct (:constructor create-custom-ctor) (:constructor boa-custom-ctor (a &optional (b 10)))) a b)" :package :my-app)
+    (assert (fboundp 'my-app::|create-custom-ctor|))
+    (assert (fboundp 'my-app::|boa-custom-ctor|))
+    (assert (null (find-symbol "make-custom-ctor-struct" :my-app)))
+    (assert (= (eval* "(custom-ctor-struct-a (create-custom-ctor :a 5 :b 6))" :package :my-app) 5))
+    (assert (= (eval* "(custom-ctor-struct-b (boa-custom-ctor 5))" :package :my-app) 10))
+    (assert (= (eval* "(custom-ctor-struct-b (boa-custom-ctor 5 99))" :package :my-app) 99))
+
+    (eval* "(defstruct* (no-ctor-struct (:constructor nil)) x)" :package :my-app)
+    (assert (null (find-symbol "make-no-ctor-struct" :my-app)))
+
     ;; =========================================================
     ;; E. alias-generated pollution (Blocker 3)
     ;; =========================================================

@@ -399,17 +399,33 @@
                    (not (fboundp `(setf ,d))))
           (setf (fdefinition `(setf ,d)) (fdefinition `(setf ,g))))))))
 
-(defun alias-constructor (package dialect-name generated-name slot-names)
+(defun struct-all-slot-names (struct-name fallback-slots)
+  "Return a list of all slot name symbols (inherited and direct) for STRUCT-NAME,
+   consulting SBCL's defstruct-description or typed-structure info when available."
+  (let ((dd (or (sb-kernel:find-defstruct-description struct-name nil)
+                (sb-int:info :typed-structure :info struct-name))))
+    (if dd
+        (mapcar #'sb-kernel:dsd-name (sb-kernel:dd-slots dd))
+        (mapcar (lambda (s) (if (consp s) (first s) s)) fallback-slots))))
+
+(defun alias-constructor (package dialect-name generated-name slot-names &optional struct-name)
   "Create DIALECT-NAME constructor alias to GENERATED-NAME, remapping keyword
    arguments to match slot keywords case-insensitively. Does not intern
    DIALECT-NAME unless GENERATED-NAME exists and is fbound."
-  (let ((g (find-symbol generated-name package)))
+  (let ((g (if (symbolp generated-name)
+               generated-name
+               (find-symbol generated-name package))))
     (when (and g (fboundp g))
-      (let ((d (intern dialect-name package))
-            (fn (fdefinition g))
-            (slot-keywords (mapcar (lambda (s)
-                                     (intern (symbol-name (if (consp s) (first s) s)) :keyword))
-                                   slot-names)))
+      (let* ((d (if (symbolp dialect-name)
+                    dialect-name
+                    (intern dialect-name package)))
+             (fn (fdefinition g))
+             (all-slots (if struct-name
+                            (struct-all-slot-names struct-name slot-names)
+                            (mapcar (lambda (s) (if (consp s) (first s) s)) slot-names)))
+             (slot-keywords (mapcar (lambda (s)
+                                      (intern (symbol-name s) :keyword))
+                                    all-slots)))
         (setf (fdefinition d)
               (lambda (&rest args)
                 (let ((remapped
@@ -436,12 +452,44 @@
                           ((null conc-opt) (format nil "~a-" sn))
                           ((or (null (cdr conc-opt)) (null (second conc-opt))) "")
                           (t (string (second conc-opt)))))
+           (ctor-opts (remove-if-not (lambda (o) (eq (first o) :constructor)) options))
+           (default-ctor-p (or (null ctor-opts)
+                               (some (lambda (o) (null (cdr o))) ctor-opts)))
+           (custom-kw-ctors nil)
+           (rewritten-options
+             (mapcar (lambda (o)
+                       (if (and (eq (first o) :constructor)
+                                (= (length o) 2)
+                                (second o)
+                                (symbolp (second o)))
+                           (let ((raw-sym (gensym (format nil "RAW-~A-" (symbol-name (second o))))))
+                             (push (cons (second o) raw-sym) custom-kw-ctors)
+                             (list :constructor raw-sym))
+                           o))
+                     options))
            (slot-names (mapcar (lambda (s) (if (consp s) (first s) s)) slots))
-           (cl-name-or-options (if options
-                                   (cons struct-name options)
+           (cl-name-or-options (if rewritten-options
+                                   (cons struct-name rewritten-options)
                                    struct-name)))
+      (setf custom-kw-ctors (nreverse custom-kw-ctors))
       `(progn
          (cl:defstruct ,cl-name-or-options ,@slots)
+         ,@(mapcar (lambda (pair)
+                     (let ((user-ctor (car pair))
+                           (raw-ctor (cdr pair)))
+                       `(defun ,user-ctor (&rest args)
+                          (let ((slot-keywords
+                                  (mapcar (lambda (s) (intern (symbol-name s) :keyword))
+                                          (struct-all-slot-names ',struct-name ',slots))))
+                            (apply #',raw-ctor
+                                   (loop for (k v) on args by #'cddr
+                                         for matched = (or (and (symbolp k)
+                                                                (find (symbol-name k) slot-keywords
+                                                                      :key #'symbol-name
+                                                                      :test #'string-equal))
+                                                           k)
+                                         collect matched collect v))))))
+                   custom-kw-ctors)
          (eval-when (:compile-toplevel :load-toplevel :execute)
            ,@(mapcar (lambda (slot)
                        (let ((ss (string-downcase (string slot))))
@@ -449,10 +497,12 @@
                                            ,(format nil "~a~a" conc-prefix ss)
                                            ,(format nil "~a~a" conc-prefix (string slot)))))
                      slot-names)
-           (alias-constructor ',pkg
-                              ,(format nil "make-~a" sn)
-                              ,(format nil "MAKE-~a" sn)
-                              ',slots)
+           ,@(when default-ctor-p
+               `((alias-constructor ',pkg
+                                    ,(format nil "make-~a" sn)
+                                    ,(format nil "MAKE-~a" sn)
+                                    ',slots
+                                    ',struct-name)))
            (alias-generated ',pkg
                             ,(format nil "~a-p" sn)
                             ,(format nil "~a-P" sn))
