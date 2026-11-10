@@ -131,6 +131,19 @@
     (assert (null (find-symbol "no-pred-copier-p" :my-app)))
     (assert (null (find-symbol "copy-no-pred-copier" :my-app)))
 
+    ;; (:include parent) inherits and aliases parent accessors and constructor keywords
+    (eval* "(defstruct* base-entity id (created-at 0))" :package :my-app)
+    (eval* "(defstruct* (derived-entity (:include base-entity) (:conc-name de-)) label)" :package :my-app)
+    (assert (fboundp 'my-app::|make-derived-entity|))
+    (assert (fboundp 'my-app::|de-id|))
+    (assert (fboundp 'my-app::|de-created-at|))
+    (assert (fboundp 'my-app::|de-label|))
+    (assert (equal (eval* "(let ((d (make-derived-entity :id 101 :created-at 500 :label \"item\")))
+                             (setf (de-id d) 102)
+                             (list (de-id d) (de-created-at d) (de-label d) (base-entity-id d)))"
+                          :package :my-app)
+                   '(102 500 "item" 102)))
+
     ;; =========================================================
     ;; E. alias-generated pollution (Blocker 3)
     ;; =========================================================

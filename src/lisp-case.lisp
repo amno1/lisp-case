@@ -474,7 +474,6 @@
                              (list :constructor raw-sym))
                            o))
                      options))
-           (slot-names (mapcar (lambda (s) (if (consp s) (first s) s)) slots))
            (cl-name-or-options (if rewritten-options
                                    (cons struct-name rewritten-options)
                                    struct-name)))
@@ -498,12 +497,11 @@
                                          collect matched collect v))))))
                    custom-kw-ctors)
          (eval-when (:compile-toplevel :load-toplevel :execute)
-           ,@(mapcar (lambda (slot)
-                       (let ((ss (string-downcase (string slot))))
-                         `(alias-generated ',pkg
-                                           ,(format nil "~a~a" conc-prefix ss)
-                                           ,(format nil "~a~a" conc-prefix (string slot)))))
-                     slot-names)
+           (dolist (slot (struct-all-slot-names ',struct-name ',slots))
+             (let ((ss (string-downcase (string slot))))
+               (alias-generated ',pkg
+                                (format nil "~a~a" ,conc-prefix ss)
+                                (format nil "~a~a" ,conc-prefix (string slot)))))
            ,@(when default-ctor-p
                `((alias-constructor ',pkg
                                     ,(format nil "make-~a" sn)
