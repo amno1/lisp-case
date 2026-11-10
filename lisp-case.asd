@@ -1,5 +1,5 @@
 (defsystem "lisp-case"
-  :version "0.1.0"
+  :version "0.2.0"
   :author "arthur"
   :license "GPL-3.0-or-later"
   :description "Case-sensitive dialect of Common Lisp operating at lexical and printer boundary"
@@ -11,7 +11,7 @@
   :in-order-to ((test-op (test-op "lisp-case/tests"))))
 
 (defsystem "lisp-case/tests"
-  :version "0.1.0"
+  :version "0.2.0"
   :author "arthur"
   :license "GPL-3.0-or-later"
   :description "Tests for lisp-case"

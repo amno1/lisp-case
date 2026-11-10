@@ -59,10 +59,14 @@ If we do all the case translation in the reader, the compiler only ever sees ord
 | `in`                 | `IN`                 | `LISP-CASE.LOOP-KEYWORDS::IN`    |
 | `collect`            | `COLLECT`            | `LISP-CASE.LOOP-KEYWORDS::COLLECT`|
 | `:test`              | `:TEST`              | `:TEST`              |
-| `:foo`               | `:FOO`               | `:\|foo\|`           |
+| `:foo`               | `:FOO`               | `:\|foo\|`*          |
 | `alexandria:flatten` | `ALEXANDRIA:FLATTEN` | `ALEXANDRIA:FLATTEN` |
 
+*\*Keywords in dialect mode: if `:|foo|` already exists it is returned; else if `:FOO` already exists it is returned; else `:|foo|` is interned. The exact-case preference keeps keyword identity stable once a dialect keyword is introduced, while the uppercase fallback preserves interoperability with pre-existing standard and Quicklisp keywords.*
+
 Standard Common Lisp names, lambda-list keywords (`&key`, `&optional`, `&rest`, etc.), and standard `LOOP` macro keywords resolve through a static lookup table, meaning we can type `car`, `defun`, `&key`, and `loop for x in xs collect x` in lowercase and they just work. Loop keywords are interned in a dedicated `LISP-CASE.LOOP-KEYWORDS` package (or resolved from `COMMON-LISP` if already standard CL symbols like `do`, `when`, `unless`, `if`) to avoid polluting the `COMMON-LISP` package. User names intern exactly as we write them. An explicitly escaped token (`|...|` or `\`) bypasses the resolver entirely and interns exactly. Dialect macros like `defpackage*` and `in-package*` resolve seamlessly through the resolver's inherited-symbol fallback when `(:use :lisp-case)` is present.
+
+In a legacy package, the tokens `defpackage*` and `in-package*` (unqualified, unescaped) resolve through the registry to `LISP-CASE:DEFPACKAGE*` and `LISP-CASE:IN-PACKAGE*`. This makes the initial bootstrap in `CL-USER` work: `(in-package* :my-app)` enters the dialect world from a legacy default package. Every other lowercase token in a legacy package follows stock upcasing.
 
 ### Macro symbol synthesis: why only `defstruct*` is shadowed
 
@@ -138,6 +142,16 @@ This is a working prototype.
 * [x] Printer integration into SBCL's symbol printer via `(install-printer-patch)`
 * [x] Round-trip print/read consistency
 
+## Prior art
+
+The question of case sensitivity in Common Lisp has surfaced repeatedly over the decades, with three notable prior designs occupying different points in the tradeoff space:
+
+* **Allegro CL Modern Mode:** Replaces the runtime image's symbol case convention globally so `COMMON-LISP` symbols live in lowercase (`car`, `defun`). This gives true lowercase symbols everywhere, but requires a separate non-ANSI runtime image, breaks standard FASL compatibility, and causes friction with portable libraries that assume uppercase `SYMBOL-NAME`s.
+* **CLISP Case-Sensitive Packages (`CS-COMMON-LISP`):** Introduces per-package `:case-sensitive` / `:case-inverted` modes alongside a parallel `CS-COMMON-LISP` (`CS-CL`) package hierarchy. While per-package isolation is clean, code must import from the implementation-specific `CS-CL` package rather than standard `CL`.
+* **CL3 and `:invert` Readtable Case (`install-simple-mode`):** Setting `(setf (readtable-case *readtable*) :invert)` flips all-lowercase tokens to uppercase (so `car` reads as `CL:CAR`) and all-uppercase tokens to lowercase, while preserving mixed-case (`Foo`). It is a one-line standard mechanism — exposed in this library as `(lisp-case:install-simple-mode)` for users who want only the `:invert` trick — but it provides no per-package policy, inverts `SYMBOL-NAME`s of lowercase user symbols (`(symbol-name 'foo)` becomes `"FOO"`), and does not address `defstruct` helper synthesis.
+
+`lisp-case` keeps the standard uppercase `COMMON-LISP` runtime and standard FASL files intact, preserves exact `SYMBOL-NAME` case for dialect user symbols (`(symbol-name 'foo)` is `"foo"`), enforces policy per package, and bridges `defstruct` synthesis via `defstruct*`.
+
 ## Requirements
 
 * **SBCL 2.6.x (tested).** `lisp-case` is currently **SBCL-only**. Other implementations are welcome as ports — see **Porting notes** below.
@@ -151,11 +165,13 @@ The architecture is deliberately split into a portable core and an implementatio
   * The Eclector-based reader (`dialect-client`, `interpret-token`, `interpret-symbol`, `with-dialect-reader`).
   * Per-package case modes (`defpackage*`, `in-package*`, `package-case-mode`).
   * The static resolution table for `COMMON-LISP`, lambda-list keywords, and `LOOP` keywords.
-  * File compilation and loading (`read-from-string*`, `eval*`, `compile-file*`, `load*`).
-* **SBCL-specific (`src/printer.lisp` and `defstruct*` slot introspection):**
+  * File compilation, loading, and the portable dialect REPL (`read-from-string*`, `eval*`, `compile-file*`, `load*`, `repl`).
+* **SBCL-specific (`src/printer.lisp`, `defstruct*` slot introspection, and `install-repl-patch`):**
   * **Printer hook (`sb-impl::output-symbol`):** Intercepts symbol printing so dialect symbols print case-sensitively and standard CL symbols print in lowercase when in a `:dialect` package.
   * **Package-local nicknames (`sb-ext:package-local-nicknames`):** Used by the printer prefix generator to respect local package nicknames.
   * **Structure slot introspection (`sb-kernel:find-defstruct-description`, `sb-int:info`):** Used by `defstruct*` to discover inherited slots for `(:include ...)` structures; a fallback to direct slot specifications is already built in.
+  * **Top-level REPL hook (`sb-int:*repl-read-form-fun*`):** Used by the optional `(install-repl-patch)` / `(uninstall-repl-patch)` helpers. This internal hook is version-fragile and is not required when using the portable `(lisp-case:repl)`.
+  * **Synchronized hash tables and mutexes (`sb-thread:make-mutex`, `sb-thread:with-mutex`):** Used to guard concurrent access to `*resolution-table*` and `*package-case-modes*` (portable via `bordeaux-threads`).
 * **Target hooks on other implementations (contributions welcome):**
   * **CCL (Clozure CL):** `ccl::write-pname` / `ccl::write-symbol` and `ccl:package-local-nicknames`.
   * **ECL / ABCL / CLISP:** TBD — contributions welcome.

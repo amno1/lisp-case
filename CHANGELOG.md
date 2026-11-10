@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to `lisp-case` are documented in this file.
+
+## [0.2.0] - 2026-11-10
+
+### Added
+- Full option set support in `defstruct*`: `(:conc-name ...)`, `(:constructor ...)`, BOA `(:constructor name (arglist))`, `(:predicate ...)`, `(:copier ...)`, `(:include ...)` (including multi-level inheritance and typed structures), `(:default-initargs ...)`, `(:type ...)`, `:named`, `(:initial-offset ...)`, `(:print-object ...)`, and `(:print-function ...)`.
+- Interactive `(lisp-case:repl)` loop with package/mode banner, `*package*` synchronization, error recovery, and cleanup on EOF exit.
+- Optional SBCL REPL reader patch via `(install-repl-patch)` and `(uninstall-repl-patch)`.
+- `(install-simple-mode)` helper for setting `:invert` readtable case.
+- `:allow-trailing` keyword option on `read-from-string*`.
+- Comprehensive verification test suite (Sections A–R) covering standard CL macros (`defclass`, `define-condition`, `defgeneric`/`defmethod`, `deftype`, `defsetf`, `define-setf-expander`, `define-compiler-macro`, `define-symbol-macro`, `define-modify-macro`, `defmacro`), package macros (`defpackage`/`defpackage*`), `format` directives (`~A`, `~S`, `~W`, `~:A`, `~:S`), and `*print-pretty*`.
+- Thread-safety synchronization around `*resolution-table*` and `*package-case-modes*`.
+
+### Fixed
+- Resolved `nil` lookup in `resolve-dialect-symbol` and `print-dialect-symbol-full` by checking `gethash`'s `present-p` return value.
+- Added validation for malformed `(:case-mode)` clauses in `defpackage*` and `in-package` arity in `read-dialect-file-forms`.
+- Tracked `install-repl-patch` state explicitly via `*repl-patch-installed*` and signaled `end-of-file` on EOF instead of terminating the image.
+
+## [0.1.0] - 2026-11-09
+
+### Added
+- Initial prototype of `lisp-case` with Eclector-based reader, per-package `:legacy` and `:dialect` case modes, SBCL `sb-impl::output-symbol` printer patch, basic `defstruct*`, and `compile-file*`/`load*`.
+
