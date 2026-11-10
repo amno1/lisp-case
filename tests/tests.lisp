@@ -354,7 +354,33 @@
                (unless had-app-nickname
                  (sb-ext:remove-package-local-nickname "app" :legacy-pkg)))))
 
-      (uninstall-printer-patch))))
+      (uninstall-printer-patch))
+
+    ;; =========================================================
+    ;; L. Standard Macros Verification: DEFCLASS
+    ;; =========================================================
+    (eval* "(defclass widget ()
+              ((title :initarg :title :initform \"untitled\" :accessor widget-title :type string)
+               (count-val :initarg :count :initform 0 :reader widget-count :writer (setf widget-count))
+               (shared-tag :allocation :class :initform :default-tag :accessor widget-shared-tag))
+              (:metaclass standard-class)
+              (:default-initargs :count 5))"
+           :package :my-app)
+    (assert (find-class 'my-app::|widget| nil))
+    (assert (fboundp 'my-app::|widget-title|))
+    (assert (fboundp '(setf my-app::|widget-title|)))
+    (assert (fboundp 'my-app::|widget-count|))
+    (assert (fboundp '(setf my-app::|widget-count|)))
+    (assert (equal (eval* "(let ((w (make-instance 'widget :title \"button\")))
+                             (list (widget-title w) (widget-count w) (widget-shared-tag w)))"
+                          :package :my-app)
+                   '("button" 5 :|default-tag|)))
+    (assert (equal (eval* "(let ((w (make-instance 'widget)))
+                             (setf (widget-title w) \"slider\")
+                             (setf (widget-count w) 42)
+                             (list (widget-title w) (widget-count w)))"
+                          :package :my-app)
+                   '("slider" 42)))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
