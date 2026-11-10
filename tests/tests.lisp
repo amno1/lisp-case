@@ -144,6 +144,32 @@
                           :package :my-app)
                    '(102 500 "item" 102)))
 
+    ;; (:default-initargs ...), (:type ...), (:named), (:initial-offset ...), (:print-object ...)
+    (eval* "(defstruct* (cfg-struct (:default-initargs :host \"localhost\" :port 8080)) host (port 9000))" :package :my-app)
+    (assert (equal (eval* "(let ((c (make-cfg-struct))) (list (cfg-struct-host c) (cfg-struct-port c)))" :package :my-app)
+                   '("localhost" 9000)))
+    (assert (equal (eval* "(let ((c (make-cfg-struct :host \"example.com\" :port 443))) (list (cfg-struct-host c) (cfg-struct-port c)))" :package :my-app)
+                   '("example.com" 443)))
+
+    ;; (:type list) and (:named) and (:initial-offset 1)
+    (eval* "(defstruct* (list-rec (:type list) :named (:initial-offset 1)) x y)" :package :my-app)
+    (assert (fboundp 'my-app::|make-list-rec|))
+    (assert (fboundp 'my-app::|list-rec-p|))
+    (assert (equal (eval* "(let ((r (make-list-rec :x 10 :y 20))) (list (listp r) (list-rec-p r) (list-rec-x r) (list-rec-y r)))" :package :my-app)
+                   '(t t 10 20)))
+
+    ;; (:type vector) without :named (no predicate generated)
+    (eval* "(defstruct* (vec-rec (:type vector)) u v)" :package :my-app)
+    (assert (fboundp 'my-app::|make-vec-rec|))
+    (assert (null (find-symbol "vec-rec-p" :my-app)))
+    (assert (equal (eval* "(let ((r (make-vec-rec :u 3 :v 4))) (list (vectorp r) (vec-rec-u r) (vec-rec-v r)))" :package :my-app)
+                   '(t 3 4)))
+
+    ;; (:print-object ...)
+    (eval* "(defstruct* (printable-rec (:print-object (lambda (obj stream) (format stream \"#<PR ~A>\" (printable-rec-tag obj))))) tag)" :package :my-app)
+    (assert (string= (eval* "(princ-to-string (make-printable-rec :tag \"ok\"))" :package :my-app)
+                     "#<PR ok>"))
+
     ;; =========================================================
     ;; E. alias-generated pollution (Blocker 3)
     ;; =========================================================

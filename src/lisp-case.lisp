@@ -438,6 +438,25 @@
                               collect matched collect v)))
                   (apply fn remapped))))))))
 
+(defun apply-default-initargs-to-slots (slots default-initargs)
+  "Apply DEFAULT-INITARGS plist (:slot-key initform ...) to SLOTS that do not
+   specify an explicit initform."
+  (if (null default-initargs)
+      slots
+      (mapcar (lambda (slot)
+                (let* ((slot-name (if (consp slot) (first slot) slot))
+                       (has-initform (and (consp slot) (cdr slot)))
+                       (default-entry
+                         (loop for (k v) on default-initargs by #'cddr
+                               when (and (symbolp k)
+                                         (string-equal (symbol-name k) (symbol-name slot-name)))
+                                 return (list t v))))
+                  (cond
+                    ((or has-initform (null default-entry)) slot)
+                    ((consp slot) (list (first slot) (second default-entry)))
+                    (t (list slot (second default-entry))))))
+              slots)))
+
 (defmacro defstruct* (name-or-options &rest slots)
   "Call CL:DEFSTRUCT, then alias its generated helpers under dialect names.
    Supports standard defstruct options including (:conc-name ...), (:constructor ...),
@@ -452,41 +471,47 @@
                           ((null conc-opt) (format nil "~a-" sn))
                           ((or (null (cdr conc-opt)) (null (second conc-opt))) "")
                           (t (string (second conc-opt)))))
-           (ctor-opts (remove-if-not (lambda (o) (eq (first o) :constructor)) options))
+           (default-initargs-opt (assoc :default-initargs options))
+           (effective-slots (apply-default-initargs-to-slots slots (cdr default-initargs-opt)))
+           (cl-options (remove :default-initargs options :key #'first))
+           (ctor-opts (remove-if-not (lambda (o) (eq (first o) :constructor)) cl-options))
            (default-ctor-p (or (null ctor-opts)
                                (some (lambda (o) (null (cdr o))) ctor-opts)))
-           (pred-opt (assoc :predicate options))
-           (type-opt (assoc :type options))
-           (named-opt (assoc :named options))
+           (pred-opt (assoc :predicate cl-options))
+           (type-opt (assoc :type cl-options))
+           (named-opt (assoc :named cl-options))
            (default-pred-p (and (or (null type-opt) named-opt)
                                 (or (null pred-opt) (null (cdr pred-opt)))))
-           (copier-opt (assoc :copier options))
+           (copier-opt (assoc :copier cl-options))
            (default-copier-p (or (null copier-opt) (null (cdr copier-opt))))
            (custom-kw-ctors nil)
            (rewritten-options
              (mapcar (lambda (o)
-                       (if (and (eq (first o) :constructor)
-                                (= (length o) 2)
-                                (second o)
-                                (symbolp (second o)))
-                           (let ((raw-sym (gensym (format nil "RAW-~A-" (symbol-name (second o))))))
-                             (push (cons (second o) raw-sym) custom-kw-ctors)
-                             (list :constructor raw-sym))
-                           o))
-                     options))
+                       (cond
+                         ((and (eq (first o) :named) (null (cdr o)))
+                          :named)
+                         ((and (eq (first o) :constructor)
+                               (= (length o) 2)
+                               (second o)
+                               (symbolp (second o)))
+                          (let ((raw-sym (gensym (format nil "RAW-~A-" (symbol-name (second o))))))
+                            (push (cons (second o) raw-sym) custom-kw-ctors)
+                            (list :constructor raw-sym)))
+                         (t o)))
+                     cl-options))
            (cl-name-or-options (if rewritten-options
                                    (cons struct-name rewritten-options)
                                    struct-name)))
       (setf custom-kw-ctors (nreverse custom-kw-ctors))
       `(progn
-         (cl:defstruct ,cl-name-or-options ,@slots)
+         (cl:defstruct ,cl-name-or-options ,@effective-slots)
          ,@(mapcar (lambda (pair)
                      (let ((user-ctor (car pair))
                            (raw-ctor (cdr pair)))
                        `(defun ,user-ctor (&rest args)
                           (let ((slot-keywords
                                   (mapcar (lambda (s) (intern (symbol-name s) :keyword))
-                                          (struct-all-slot-names ',struct-name ',slots))))
+                                          (struct-all-slot-names ',struct-name ',effective-slots))))
                             (apply #',raw-ctor
                                    (loop for (k v) on args by #'cddr
                                          for matched = (or (and (symbolp k)
@@ -497,7 +522,7 @@
                                          collect matched collect v))))))
                    custom-kw-ctors)
          (eval-when (:compile-toplevel :load-toplevel :execute)
-           (dolist (slot (struct-all-slot-names ',struct-name ',slots))
+           (dolist (slot (struct-all-slot-names ',struct-name ',effective-slots))
              (let ((ss (string-downcase (string slot))))
                (alias-generated ',pkg
                                 (format nil "~a~a" ,conc-prefix ss)
@@ -506,7 +531,7 @@
                `((alias-constructor ',pkg
                                     ,(format nil "make-~a" sn)
                                     ,(format nil "MAKE-~a" sn)
-                                    ',slots
+                                    ',effective-slots
                                     ',struct-name)))
            ,@(when default-pred-p
                `((alias-generated ',pkg
