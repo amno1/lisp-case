@@ -734,12 +734,15 @@
                       (lisp-case::read-dialect-file-forms s))
                   (error () :errored)
                   (:no-error (&rest r) (declare (ignore r)) :ok))
-                :errored))))
+                :errored))
+    ;; install-simple-mode (the CL3 :invert trick on a temporary readtable)
+    (let ((rt (copy-readtable nil)))
+      (assert (eq (install-simple-mode rt) rt))
+      (assert (eq (readtable-case rt) :invert)))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
-  (let ((was-patched (eq (fdefinition 'sb-impl::output-symbol)
-                         #'lisp-case:lisp-case-output-symbol)))
+  (let ((saved-output-symbol (fdefinition 'sb-impl::output-symbol)))
     (unwind-protect
          (progn
            (format t "Running lisp-case test suite (Sections A-R)...~%")
@@ -768,7 +771,6 @@
 
            (format t "All dialect tests (A-R) passed successfully.~%")
            t)
-      ;; Restore caller's prior printer patch state
-      (if was-patched
-          (install-printer-patch)
-          (uninstall-printer-patch)))))
+      ;; Restore caller's exact prior sb-impl::output-symbol fdefinition
+      (sb-ext:without-package-locks
+        (setf (fdefinition 'sb-impl::output-symbol) saved-output-symbol)))))

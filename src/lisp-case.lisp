@@ -22,7 +22,8 @@
            #:lisp-case-output-symbol
            #:repl
            #:install-repl-patch
-           #:uninstall-repl-patch))
+           #:uninstall-repl-patch
+           #:install-simple-mode))
 
 (defpackage :lisp-case.loop-keywords
   (:use)
@@ -176,7 +177,8 @@
       ;; All-lowercase / no uppercase: try registry, exact symbol, inherited legacy symbol.
       ((notany #'upper-case-p symbol-name)
        (multiple-value-bind (reg-sym reg-present-p)
-           (gethash symbol-name *resolution-table*)
+           (sb-thread:with-mutex (*resolution-lock*)
+             (gethash symbol-name *resolution-table*))
          (if reg-present-p
              reg-sym
              (or (multiple-value-bind (s status) (find-symbol symbol-name package)
@@ -227,7 +229,8 @@
                 (eq package-indicator :current)
                 (member symbol-name '("defpackage*" "in-package*") :test #'string-equal))
            (multiple-value-bind (sym present-p)
-               (gethash (string-downcase symbol-name) *resolution-table*)
+               (sb-thread:with-mutex (*resolution-lock*)
+                 (gethash (string-downcase symbol-name) *resolution-table*))
              (if present-p
                  sym
                  (call-next-method client input-stream :current
@@ -445,7 +448,10 @@
 (defun alias-constructor (package dialect-name generated-name slot-names &optional struct-name)
   "Create DIALECT-NAME constructor alias to GENERATED-NAME, remapping keyword
    arguments to match slot keywords case-insensitively. Does not intern
-   DIALECT-NAME unless GENERATED-NAME exists and is fbound."
+   DIALECT-NAME unless GENERATED-NAME exists and is fbound.
+   Note: Captures GENERATED-NAME's fdefinition at alias time; re-evaluating
+   DEFSTRUCT* re-links the wrapper, whereas manually redefining the raw
+   GENERATED-NAME symbol alone does not."
   (let ((g (if (symbolp generated-name)
                generated-name
                (find-symbol generated-name package))))
@@ -633,15 +639,24 @@
                      (return nil))
                    (handler-case
                        (let ((results (multiple-value-list (eval form))))
-                         (dolist (val results)
-                           (prin1 val out)
-                           (terpri out))
+                         (let ((*print-length* nil)
+                               (*print-level* nil))
+                           (dolist (val results)
+                             (prin1 val out)
+                             (terpri out)))
                          (force-output out))
                      (error (e)
                        (format out "~&Evaluation error: ~A~%" e)
                        (force-output out))))))))
       (when (and install-printer (not was-patched))
         (uninstall-printer-patch)))))
+
+(defun install-simple-mode (&optional (readtable *readtable*))
+  "The 'CL3 trick': set READTABLE-CASE of READTABLE (default *READTABLE*) to :INVERT.
+   Provides one-line case sensitivity without per-package policy, compatibility
+   package resolution, or DEFSTRUCT* helper aliasing."
+  (setf (readtable-case readtable) :invert)
+  readtable)
 
 (defvar *repl-patch-installed* nil
   "T when INSTALL-REPL-PATCH has installed the dialect reader hook.")
