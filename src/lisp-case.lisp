@@ -202,7 +202,7 @@
                        reg-sym
                        (or (if status s nil)
                            (multiple-value-bind (up-s up-status) (find-symbol (string-upcase symbol-name) package)
-                             (when (and up-s (eq up-status :inherited)
+                             (when (and up-s (member up-status '(:inherited :internal :external))
                                         (eq (package-case-mode (symbol-package up-s)) :legacy))
                                up-s))
                            (if internp
@@ -704,6 +704,7 @@
 (defun install-repl-patch ()
   "Optional, unofficial SBCL-only hook that configures SB-INT:*REPL-READ-FORM-FUN*
    to read forms using WITH-DIALECT-READER. Signals END-OF-FILE on EOF.
+   Preserves SB-ACLREPL / SB-REPL command dispatch (e.g. :q, :cd, :ls) if active.
    May change across SBCL versions."
   (unless (boundp 'sb-int:*repl-read-form-fun*)
     (error "SBCL REPL internal sb-int:*repl-read-form-fun* is not bound in this image"))
@@ -714,9 +715,32 @@
     (setf *repl-patch-installed* t))
   (setf sb-int:*repl-read-form-fun*
         (lambda (in out)
-          (declare (ignore out))
-          (with-dialect-reader
-            (eclector.reader:read in t nil))))
+          (let ((aclrepl-pkg (find-package :sb-aclrepl)))
+            (if aclrepl-pkg
+                (let ((peek-sym (find-symbol "PEEK-CHAR-NON-WHITESPACE" aclrepl-pkg))
+                      (cmd-char-sym (find-symbol "*COMMAND-CHAR*" aclrepl-pkg))
+                      (dispatch-sym (find-symbol "DISPATCH-COMMAND-LINE" aclrepl-pkg))
+                      (process-sym (find-symbol "PROCESS-CMD" aclrepl-pkg)))
+                  (loop
+                    (let ((next-char (and peek-sym (funcall peek-sym in))))
+                      (cond
+                        ((and cmd-char-sym (boundp cmd-char-sym) (eql next-char (symbol-value cmd-char-sym)))
+                         (let ((user-cmd (funcall dispatch-sym in)))
+                           (funcall process-sym user-cmd)
+                           (when (boundp 'sb-int:*repl-prompt-fun*)
+                             (funcall sb-int:*repl-prompt-fun* out)
+                             (force-output out))))
+                        ((eql next-char #\newline)
+                         (read-char in)
+                         (when (boundp 'sb-int:*repl-prompt-fun*)
+                           (funcall sb-int:*repl-prompt-fun* out)
+                           (force-output out)))
+                        (t
+                         (return
+                           (with-dialect-reader
+                             (eclector.reader:read in t nil))))))))
+                (with-dialect-reader
+                  (eclector.reader:read in t nil))))))
   t)
 
 (defun uninstall-repl-patch ()
