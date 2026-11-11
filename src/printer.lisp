@@ -91,10 +91,6 @@
         ((not escape)
          (write-string name stream))
 
-        ;; Registered CL or compatibility symbol: print in lowercase (e.g., 'car', 'nil')
-        ((and reg-present-p (eq reg-sym symbol))
-         (write-string (string-downcase name) stream))
-
         ;; Keyword
         ((eq sym-pkg (find-package :keyword))
          (cond
@@ -105,6 +101,13 @@
            ;; Dialect keyword or special characters -> print escaped :|foo|
            (t
             (output-escaped-token name stream))))
+
+        ;; Registered CL or legacy symbol: print in lowercase (e.g., 'car', 'nil')
+        ((or (and reg-present-p (eq reg-sym symbol))
+             (and (eq (package-case-mode sym-pkg) :legacy)
+                  (notany #'lower-case-p name)
+                  (every #'graphic-identifier-char-p name)))
+         (write-string (string-downcase name) stream))
 
         ;; Otherwise it's a dialect user symbol: print escaped to preserve case
         (t

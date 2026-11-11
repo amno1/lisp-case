@@ -105,12 +105,15 @@
   (register-resolution (string-downcase (symbol-name s)) s))
 
 ;; Seed with standard LOOP macro keywords in dedicated package to avoid COMMON-LISP pollution.
-(dolist (name '("for" "in" "on" "do" "collect" "collecting" "append" "appending"
-                "when" "unless" "if" "then" "else" "and" "or" "return"
-                "finally" "initially" "while" "until" "repeat" "across" "being"
-                "each" "the" "as" "with" "by" "from" "to" "below" "above"
-                "sum" "summing" "count" "counting" "maximize" "minimize"
-                "hash-key" "hash-value" "of" "using"))
+(dolist (name '("for" "in" "on" "do" "doing" "collect" "collecting" "append" "appending"
+                "nconc" "nconcing" "count" "counting" "sum" "summing" "maximize" "maximizing"
+                "minimize" "minimizing" "into" "when" "unless" "if" "then" "else" "end" "it"
+                "and" "or" "return" "finally" "initially" "while" "until" "always" "never"
+                "thereis" "repeat" "across" "being" "each" "the" "as" "with" "by" "from"
+                "upfrom" "downfrom" "to" "upto" "downto" "below" "above" "named" "of-type"
+                "hash-key" "hash-keys" "hash-value" "hash-values" "of" "using"
+                "symbol" "symbols" "present-symbol" "present-symbols"
+                "external-symbol" "external-symbols"))
   (let ((sym (or (find-symbol (string-upcase name) :common-lisp)
                  (intern (string-upcase name) :lisp-case.loop-keywords))))
     (register-resolution name sym)))
@@ -176,38 +179,48 @@
 ;;; =============================================================
 
 (defun resolve-dialect-symbol (package-indicator symbol-name internp)
-  (let ((package (cond ((eq package-indicator :current) *package*)
-                       ((eq package-indicator :keyword) (find-package :keyword))
-                       (t (or (find-package package-indicator)
-                              (find-package (string-upcase package-indicator))
-                              (error "No package named ~A" package-indicator))))))
+  (let* ((explicit-p (not (or (null package-indicator)
+                              (eq package-indicator :current))))
+         (package (cond ((eq package-indicator :current) *package*)
+                        ((eq package-indicator :keyword) (find-package :keyword))
+                        (t (or (find-package package-indicator)
+                               (find-package (string-upcase package-indicator))
+                               (error "No package named ~A" package-indicator))))))
     (cond
       ;; All-lowercase / no uppercase:
       ((notany #'upper-case-p symbol-name)
-       (multiple-value-bind (s status) (find-symbol symbol-name package)
-         (if (not (eq package-indicator :current))
-             ;; Explicit package prefix (e.g. elc:make-string): resolve in specified package.
-             (or (if status s nil)
-                 (multiple-value-bind (up-s up-status) (find-symbol (string-upcase symbol-name) package)
-                   (if up-status up-s nil))
-                 (if internp
-                     (intern symbol-name package)
-                     (error "Symbol ~A not found in ~A" symbol-name package)))
-             ;; Unqualified symbol in current package: check shadowing, registry, exact, inherited.
-             (if (and status (member s (package-shadowing-symbols package)))
-                 s
-                 (multiple-value-bind (reg-sym reg-present-p)
-                     (gethash symbol-name *resolution-table*)
-                   (if reg-present-p
-                       reg-sym
-                       (or (if status s nil)
-                           (multiple-value-bind (up-s up-status) (find-symbol (string-upcase symbol-name) package)
-                             (when (and up-s (member up-status '(:inherited :internal :external))
-                                        (eq (package-case-mode (symbol-package up-s)) :legacy))
-                               up-s))
-                           (if internp
-                               (intern symbol-name package)
-                               (error "Symbol ~A not found in ~A" symbol-name package)))))))))
+       (cond
+         ;; Explicit package: find-symbol only.  Case-preserved intern if absent.
+         (explicit-p
+          (multiple-value-bind (s status) (find-symbol symbol-name package)
+            (if status
+                s
+                (multiple-value-bind (up-s up-status) (find-symbol (string-upcase symbol-name) package)
+                  (if (and up-status (member up-status '(:inherited :internal :external))
+                           (eq (package-case-mode (symbol-package up-s)) :legacy))
+                      up-s
+                      (if (or internp (eq (package-case-mode package) :dialect))
+                          (let ((sym (intern symbol-name package)))
+                            (when (eq (package-case-mode package) :dialect)
+                              (export sym package))
+                            sym)
+                          (error "Symbol ~A not found in ~A" symbol-name package)))))))
+         ;; Current package: find-symbol first, then table, then legacy uppercase fallback, then intern.
+         (t
+          (multiple-value-bind (s status) (find-symbol symbol-name package)
+            (if status
+                s
+                (multiple-value-bind (reg-sym reg-present-p)
+                    (gethash symbol-name *resolution-table*)
+                  (if reg-present-p
+                      reg-sym
+                      (multiple-value-bind (up-s up-status) (find-symbol (string-upcase symbol-name) package)
+                        (if (and up-status (member up-status '(:inherited :internal :external))
+                                 (eq (package-case-mode (symbol-package up-s)) :legacy))
+                            up-s
+                            (if internp
+                                (intern symbol-name package)
+                                (error "Symbol ~A not found in ~A" symbol-name package)))))))))))
       ;; Mixed or uppercase: intern exactly if internp.
       (t (if internp
              (intern symbol-name package)

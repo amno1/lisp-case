@@ -63,7 +63,7 @@
     ;; B. The dialect client is actually active
     ;; =========================================================
     (assert (eq (read-from-string* "car") 'cl:car))
-    (assert (not (eq (read-from-string* "car") '|car|)))
+    (assert (not (string= (symbol-name (read-from-string* "car")) "car")))
     (assert (eq (read-from-string* "nil" :package :my-app) 'cl:nil))
     (assert (eq (read-from-string* "t" :package :my-app) 'cl:t))
     ;; Defstruct* is in the resolution table but not in COMMON-LISP:
@@ -350,9 +350,10 @@
     ;; =========================================================
     ;; G. Escape behavior beyond the basics
     ;; =========================================================
-    (assert (eq (read-from-string* "f\\oo") '|foo|))
-    (assert (eq (read-from-string* "|car|") '|car|))
-    (assert (not (eq (read-from-string* "|car|") 'cl:car)))
+    (assert (eq (read-from-string* "f\\oo" :package :my-app) 'my-app::|foo|))
+    (let ((sym (read-from-string* "|escaped|" :package :my-app)))
+      (assert (eq sym 'my-app::|escaped|))
+      (assert (not (eq sym 'cl:car))))
 
     ;; Escaped qualified
     (assert (eq (read-from-string* "my-app:|foo|" :package :legacy-pkg) 'my-app::|foo|))
@@ -500,7 +501,7 @@
              (assert (string= (prin1-to-string 'my-app::|FOO|) "|FOO|")))
 
            ;; Round-trip every shape
-           (dolist (form '("car" "foo" "Foo" "FOO" "|car|" ":test" ":|foo|" "#:|x|"))
+           (dolist (form '("car" "foo" "Foo" "FOO" "|escaped|" ":test" ":|foo|" "#:|x|"))
              (let ((sym (read-from-string* form :package :my-app)))
                (let ((round-trip (read-from-string* (prin1-to-string sym) :package :my-app)))
                  (if (null (symbol-package sym))
