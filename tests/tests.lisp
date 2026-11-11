@@ -377,7 +377,34 @@
                    (assert (not (eq (second res) (third res))))))
             (uiop:delete-file-if-exists fasl)
             (when (find-package :fresh-file-pkg)
-              (delete-package :fresh-file-pkg))))))
+              (delete-package :fresh-file-pkg)))))
+
+      ;; 5. Cross-file defstruct* (:include ...): compile file A, compile file B, load A and B
+      (uiop:with-temporary-file (:pathname src-a :type "lisp")
+        (uiop:with-temporary-file (:pathname src-b :type "lisp")
+          (with-open-file (out src-a :direction :output :if-exists :supersede)
+            (write-line "(in-package :my-app)" out)
+            (write-line "(defstruct* (file-a-base (:conc-name fab-)) alpha |MixedParent|)" out))
+          (with-open-file (out src-b :direction :output :if-exists :supersede)
+            (write-line "(in-package :my-app)" out)
+            (write-line "(defstruct* (file-b-child (:include file-a-base) (:conc-name fbc-)) beta)" out))
+          (let ((fasl-a (compile-file* src-a :verbose nil))
+                (fasl-b (compile-file* src-b :verbose nil)))
+            (unwind-protect
+                 (progn
+                   (assert (probe-file fasl-a))
+                   (assert (probe-file fasl-b))
+                   (load* fasl-a)
+                   (load* fasl-b)
+                   (assert (fboundp 'my-app::|fbc-alpha|))
+                   (assert (fboundp 'my-app::|fbc-mixedparent|))
+                   (assert (fboundp 'my-app::|fbc-beta|))
+                   (assert (equal (eval* "(let ((c (make-file-b-child :alpha 1 :mixedparent 2 :beta 3)))
+                                            (list (fbc-alpha c) (fbc-mixedparent c) (fbc-beta c)))"
+                                         :package :my-app)
+                                  '(1 2 3))))
+              (uiop:delete-file-if-exists fasl-a)
+              (uiop:delete-file-if-exists fasl-b))))))
 
     ;; =========================================================
     ;; I. compile-file* keyword argument forwarding
