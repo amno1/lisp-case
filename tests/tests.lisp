@@ -304,6 +304,31 @@
     ;; Canonical package indicator resolution: "cl:car"
     (assert (eq (read-from-string* "cl:car" :package :my-app) 'cl:car))
 
+    ;; Inherited fallback: unqualified lowercase token resolves to an uppercase
+    ;; symbol inherited from a legacy package via (:use ...)
+    (when (find-package :consumer-pkg) (delete-package :consumer-pkg))
+    (when (find-package :legacy-exported) (delete-package :legacy-exported))
+    (eval* "(defpackage :legacy-exported (:use :cl) (:export #:external-fn))" :package :legacy-pkg)
+    (intern "EXTERNAL-FN" :legacy-exported)
+    (eval* "(defpackage* :consumer-pkg (:use :cl :legacy-exported) (:case-mode :dialect))" :package :my-app)
+    (assert (eq (read-from-string* "external-fn" :package :consumer-pkg)
+                (find-symbol "EXTERNAL-FN" :legacy-exported)))
+    (assert (eq (symbol-package (read-from-string* "external-fn" :package :consumer-pkg))
+                (find-package :legacy-exported)))
+    (delete-package :consumer-pkg)
+    (delete-package :legacy-exported)
+
+    ;; register-compatibility-package: exported symbols of a user-registered legacy
+    ;; package resolve in lowercase in dialect mode without (:use ...)
+    (when (find-package :compat-test) (delete-package :compat-test))
+    (eval* "(defpackage :compat-test (:use :cl) (:export #:compat-symbol))" :package :legacy-pkg)
+    (intern "COMPAT-SYMBOL" :compat-test)
+    (register-compatibility-package :compat-test)
+    (assert (eq (read-from-string* "compat-symbol" :package :my-app)
+                (find-symbol "COMPAT-SYMBOL" :compat-test)))
+    (remhash "compat-symbol" lisp-case:*resolution-table*)
+    (delete-package :compat-test)
+
     ;; =========================================================
     ;; G. Escape behavior beyond the basics
     ;; =========================================================
