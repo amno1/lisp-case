@@ -412,6 +412,9 @@
            (unless matched
              (error "Unsupported or malformed defstruct* option ~S in ~S. Supported options are: ~{~S~^, ~}."
                     opt name-or-options *supported-defstruct-options*))
+           (when (and (eq matched :constructor)
+                      (or (atom opt) (null (cdr opt))))
+             (error "DEFSTRUCT*: (:constructor) needs a value; use (:constructor nil) for no constructor"))
            (push (if (consp opt)
                      (cons matched (rest opt))
                      (list matched))
@@ -499,7 +502,13 @@
   "Call CL:DEFSTRUCT, then alias its generated helpers under dialect names.
    Supports standard defstruct options including (:conc-name ...), (:constructor ...),
    (:predicate ...), (:copier ...), (:include ...), (:default-initargs ...),
-   (:type ...), (:named), (:initial-offset ...), (:print-object ...), and (:print-function ...)."
+   (:type ...), (:named), (:initial-offset ...), (:print-object ...), and (:print-function ...).
+   Rejects bare (:constructor) or :constructor without arguments (use (:constructor nil)
+   to suppress constructor generation or omit :constructor for the default make-<name>).
+   Note on (:include ...): aliases for inherited slots are created from SBCL's
+   defstruct-description via STRUCT-ALL-SLOT-NAMES. In cross-file compilation where
+   the parent struct has not yet been loaded into the compile-time image, the
+   :load-toplevel pass completes inherited-slot aliasing when the FASL loads."
   (multiple-value-bind (struct-name options)
       (parse-defstruct-name-and-options name-or-options)
     (let* ((pkg *package*)
@@ -513,8 +522,7 @@
            (effective-slots (apply-default-initargs-to-slots slots (cdr default-initargs-opt)))
            (cl-options (remove :default-initargs options :key #'first))
            (ctor-opts (remove-if-not (lambda (o) (eq (first o) :constructor)) cl-options))
-           (default-ctor-p (or (null ctor-opts)
-                               (some (lambda (o) (null (cdr o))) ctor-opts)))
+           (default-ctor-p (null ctor-opts))
            (pred-opt (assoc :predicate cl-options))
            (type-opt (assoc :type cl-options))
            (named-opt (assoc :named cl-options))

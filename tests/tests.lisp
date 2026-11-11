@@ -136,6 +136,15 @@
     (eval* "(defstruct* (no-ctor-struct (:constructor nil)) x)" :package :my-app)
     (assert (null (find-symbol "make-no-ctor-struct" :my-app)))
 
+    ;; Bare (:constructor) or :constructor without a value signals an error
+    (dolist (bad-ctor-form '("(defstruct* (bad-ctor-s (:constructor)) x)"
+                             "(defstruct* (bad-ctor-s :constructor) x)"))
+      (assert (eq (handler-case
+                      (eval* bad-ctor-form :package :my-app)
+                    (error () :errored)
+                    (:no-error (&rest r) (declare (ignore r)) :ok))
+                  :errored)))
+
     ;; (:predicate pred), (:predicate nil), (:copier copier), (:copier nil)
     (eval* "(defstruct* (custom-pred-copier (:predicate is-cpc?) (:copier dup-cpc)) val)" :package :my-app)
     (assert (fboundp 'my-app::|is-cpc?|))
@@ -801,6 +810,21 @@
                   (error () :errored)
                   (:no-error (&rest r) (declare (ignore r)) :ok))
                 :errored))
+    ;; Missing package in read-dialect-file-forms signals error naming the missing package designator
+    (let ((missing-err nil))
+      (assert (eq (handler-case
+                      (with-input-from-string (s "(in-package :non-existent-pkg-xyz-999)")
+                        (lisp-case::read-dialect-file-forms s))
+                    (error (e)
+                      (setf missing-err (princ-to-string e))
+                      :errored)
+                    (:no-error (&rest r) (declare (ignore r)) :ok))
+                  :errored))
+      (assert (search "NON-EXISTENT-PKG-XYZ-999" missing-err :test #'char-equal)))
+    ;; with-standard-io-syntax binds *package* to CL-USER (:legacy), while explicit :package uses dialect mode
+    (with-standard-io-syntax
+      (assert (eq (read-from-string* "foo") 'cl-user::foo))
+      (assert (eq (read-from-string* "foo" :package :my-app) 'my-app::|foo|)))
     ;; install-simple-mode (the CL3 :invert trick on a temporary readtable)
     (let ((rt (copy-readtable nil)))
       (assert (eq (install-simple-mode rt) rt))
