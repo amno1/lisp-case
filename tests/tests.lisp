@@ -426,6 +426,8 @@
     (unwind-protect
          (progn
            (install-printer-patch)
+           (install-printer-patch) ; idempotent; no corruption of *original-output-symbol*
+           (assert (eq (fdefinition 'sb-impl::output-symbol) #'lisp-case:lisp-case-output-symbol))
 
            ;; Legacy package: fast path must produce identical output to stock
            (let ((*package* (find-package :legacy-pkg)))
@@ -457,7 +459,24 @@
            (let ((*package* (find-package :my-app)))
              (assert (string= (princ-to-string 'cl:car) "CAR"))
              (assert (string= (princ-to-string 'my-app::|foo|) "foo"))
-             (assert (string= (princ-to-string 'my-app::|Foo|) "Foo")))
+             (assert (string= (princ-to-string 'my-app::|Foo|) "Foo"))
+             (assert (string= (princ-to-string nil) "NIL"))
+             (assert (string= (princ-to-string t) "T"))
+             (assert (string= (format nil "~A" (make-symbol "x")) "x"))
+             (assert (string= (princ-to-string (make-symbol "x")) "x")))
+
+           ;; Special characters in symbol names (embedded space and embedded pipe)
+           (let ((*package* (find-package :my-app))
+                 (space-sym (intern "foo bar" :my-app))
+                 (pipe-sym (intern "a|b" :my-app)))
+             (assert (string= (prin1-to-string space-sym) "|foo bar|"))
+             (assert (string= (prin1-to-string pipe-sym) "|a\\|b|"))
+             (assert (string= (format nil "~A" space-sym) "foo bar"))
+             (assert (string= (format nil "~S" space-sym) "|foo bar|"))
+             (assert (string= (format nil "~A" pipe-sym) "a|b"))
+             (assert (string= (format nil "~S" pipe-sym) "|a\\|b|"))
+             (assert (eq (read-from-string* (prin1-to-string space-sym) :package :my-app) space-sym))
+             (assert (eq (read-from-string* (prin1-to-string pipe-sym) :package :my-app) pipe-sym)))
 
            ;; format ~A, ~S, ~W, ~:A, ~:S and *print-pretty* T in dialect and legacy packages
            (let ((*package* (find-package :my-app))
@@ -476,6 +495,8 @@
              (assert (string= (format nil "~S" g-sym) "#:|x|"))
              (assert (string= (format nil "~:A" nil) "()"))
              (assert (string= (format nil "~:S" nil) "()"))
+             (assert (string= (format nil "~:A" '(1 2 3)) "(1 2 3)"))
+             (assert (string= (format nil "~:S" '(1 2 3)) "(1 2 3)"))
              (assert (string= (format nil "~:S" 'cl:car) "car"))
              ;; *print-pretty* T must also respect the dialect printer patch
              (let ((*print-pretty* t))
