@@ -243,10 +243,27 @@
     (assert (equal (eval* "(let ((r (make-vec-rec :u 3 :v 4))) (list (vectorp r) (vec-rec-u r) (vec-rec-v r)))" :package :my-app)
                    '(t 3 4)))
 
-    ;; (:print-object ...)
+    ;; (:type vector) combined with (:include ...)
+    (eval* "(defstruct* (vec-sub-rec (:type vector) (:include vec-rec)) w)" :package :my-app)
+    (assert (fboundp 'my-app::|make-vec-sub-rec|))
+    (assert (fboundp 'my-app::|vec-sub-rec-u|))
+    (assert (fboundp 'my-app::|vec-sub-rec-v|))
+    (assert (fboundp 'my-app::|vec-sub-rec-w|))
+    (assert (equal (eval* "(let ((r (make-vec-sub-rec :u 10 :v 20 :w 30)))
+                             (list (vectorp r) (vec-sub-rec-u r) (vec-sub-rec-v r) (vec-sub-rec-w r)))"
+                          :package :my-app)
+                   '(t 10 20 30)))
+
+    ;; (:print-object ...) and (:print-function ...)
     (eval* "(defstruct* (printable-rec (:print-object (lambda (obj stream) (format stream \"#<PR ~A>\" (printable-rec-tag obj))))) tag)" :package :my-app)
     (assert (string= (eval* "(princ-to-string (make-printable-rec :tag \"ok\"))" :package :my-app)
                      "#<PR ok>"))
+    (eval* "(defstruct* (pf-rec (:print-function (lambda (obj stream depth)
+                                                   (declare (ignore depth))
+                                                   (format stream \"#<PF ~A>\" (pf-rec-tag obj)))))
+              tag)" :package :my-app)
+    (assert (string= (eval* "(princ-to-string (make-pf-rec :tag \"ok\"))" :package :my-app)
+                     "#<PF ok>"))
 
     ;; =========================================================
     ;; E. alias-generated pollution (Blocker 3)
@@ -527,8 +544,14 @@
              (assert (string= (format nil "~S" :test) ":TEST"))
              (assert (string= (format nil "~S" :|foo|) ":|foo|"))
              (assert (string= (format nil "~S" g-sym) "#:|x|"))
+             (assert (string= (format nil "~A" nil) "NIL"))
+             (assert (string= (format nil "~A" t) "T"))
+             (assert (string= (format nil "~S" nil) "nil"))
+             (assert (string= (format nil "~S" t) "t"))
              (assert (string= (format nil "~:A" nil) "()"))
              (assert (string= (format nil "~:S" nil) "()"))
+             (assert (string= (format nil "~:A" t) "T"))
+             (assert (string= (format nil "~:S" t) "t"))
              (assert (string= (format nil "~:A" '(1 2 3)) "(1 2 3)"))
              (assert (string= (format nil "~:S" '(1 2 3)) "(1 2 3)"))
              (assert (string= (format nil "~:S" 'cl:car) "car"))
@@ -548,8 +571,14 @@
              (assert (string= (format nil "~S" :test) ":TEST"))
              (assert (string= (format nil "~S" :|foo|) ":|foo|"))
              (assert (string= (format nil "~S" g-sym) "#:|x|"))
+             (assert (string= (format nil "~A" nil) "NIL"))
+             (assert (string= (format nil "~A" t) "T"))
+             (assert (string= (format nil "~S" nil) "NIL"))
+             (assert (string= (format nil "~S" t) "T"))
              (assert (string= (format nil "~:A" nil) "()"))
-             (assert (string= (format nil "~:S" nil) "()")))
+             (assert (string= (format nil "~:S" nil) "()"))
+             (assert (string= (format nil "~:A" t) "T"))
+             (assert (string= (format nil "~:S" t) "T")))
 
            ;; Package-local nicknames in printer (clean up in unwind-protect)
            (let* ((pkg (find-package :legacy-pkg))
@@ -817,9 +846,12 @@
         (uninstall-repl-patch)))
 
     ;; =========================================================
-    ;; R. Polish: read-from-string* :allow-trailing and
-    ;;    in-package arity check in read-dialect-file-forms
+    ;; R. Polish: read-from-string* :allow-trailing, :start/:end,
+    ;;    and in-package arity check in read-dialect-file-forms
     ;; =========================================================
+    (assert (eq (read-from-string* "  foo  " :package :my-app :start 2 :end 5) 'my-app::|foo|))
+    (assert (eq (read-from-string* "  foo  " :package :my-app :start 2) 'my-app::|foo|))
+    (assert (eq (read-from-string* "  foo  " :package :my-app :end 5) 'my-app::|foo|))
     (assert (eq (read-from-string* "foo bar" :package :my-app :allow-trailing t)
                 'my-app::|foo|))
     (assert (eq (read-from-string* "  foo   " :package :my-app :allow-trailing nil)
