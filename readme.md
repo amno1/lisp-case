@@ -10,6 +10,14 @@ The goal is to avoid hacking the FASL format, and stay 100% backwards compatible
 
 The investigation leading to this work revealed [modern-mode in Allegro Lisp](https://franz.com/support/documentation/case.html "Allegro CL Case Modes"), which addresses the same problem, but does so with a massive intrusion into the Lisp runtime. But I do warmly suggest reading that page as a good evidence of the problems which we have to address and reasons for doing this. Personally, I wish to implement a case-sensitive Lisp dialect (Emacs Lisp) on top of Common Lisp.
 
+## Quickstart
+
+```lisp
+(ql:quickload :lisp-case)
+(lisp-case:install-printer-patch)
+(lisp-case:repl)
+```
+
 ## Features
 
 This library implements **case-sensitivity per package** which means `foo`, `Foo`, and `FOO` are distinct symbols and it is controllable per package. 
@@ -46,27 +54,29 @@ The trick is in the reader. The Lisp compiler processes the form after reader ha
 
 If we do all the case translation in the reader, the compiler only ever sees ordinary symbols. That is what "own the case" is here: the package owns the policy, the reader owns the mechanism, and the runtime doesn't even know we're here. It means, we can resolve each symbol token based strictly on the **case mode of its target package**:
 
-| Token                | :legacy package      | :dialect package     |
-|----------------------|----------------------|----------------------|
-| `car`                | `CL:CAR`             | `CL:CAR`             |
-| `foo`                | `FOO`                | `\|foo\|`            |
-| `Foo`                | `FOO`                | `\|Foo\|`            |
-| `FOO`                | `FOO`                | `FOO`                |
-| `\|car\|`            | `\|car\|`            | `\|car\|`            |
-| `&key`               | `CL:&KEY`            | `CL:&KEY`            |
-| `&optional`          | `CL:&OPTIONAL`       | `CL:&OPTIONAL`       |
-| `for`                | `FOR`                | `LISP-CASE.LOOP-KEYWORDS::FOR`   |
-| `in`                 | `IN`                 | `LISP-CASE.LOOP-KEYWORDS::IN`    |
-| `collect`            | `COLLECT`            | `LISP-CASE.LOOP-KEYWORDS::COLLECT`|
-| `:test`              | `:TEST`              | `:TEST`              |
-| `:foo`               | `:FOO`               | `:\|foo\|`*          |
-| `alexandria:flatten` | `ALEXANDRIA:FLATTEN` | `ALEXANDRIA:FLATTEN` |
+| Token                | :legacy package      | :dialect package                   |
+|----------------------|----------------------|------------------------------------|
+| `car`                | `CL:CAR`             | `CL:CAR`                           |
+| `foo`                | `FOO`                | `\|foo\|`                          |
+| `Foo`                | `FOO`                | `\|Foo\|`                          |
+| `FOO`                | `FOO`                | `FOO`                              |
+| `\|car\|`            | `\|car\|`            | `\|car\|`                          |
+| `&key`               | `CL:&KEY`            | `CL:&KEY`                          |
+| `&optional`          | `CL:&OPTIONAL`       | `CL:&OPTIONAL`                     |
+| `for`                | `FOR`                | `LISP-CASE.LOOP-KEYWORDS::FOR`     |
+| `in`                 | `IN`                 | `LISP-CASE.LOOP-KEYWORDS::IN`      |
+| `collect`            | `COLLECT`            | `LISP-CASE.LOOP-KEYWORDS::COLLECT` |
+| `:test`              | `:TEST`              | `:TEST`                            |
+| `:foo`               | `:FOO`               | `:\|foo\|`*                        |
+| `alexandria:flatten` | `ALEXANDRIA:FLATTEN` | `ALEXANDRIA:FLATTEN`               |
 
 *\*Keywords in dialect mode: if `:|foo|` already exists it is returned; else if `:FOO` already exists it is returned; else `:|foo|` is interned. The exact-case preference keeps keyword identity stable once a dialect keyword is introduced, while the uppercase fallback preserves interoperability with pre-existing standard and Quicklisp keywords.*
 
 Standard Common Lisp names, lambda-list keywords (`&key`, `&optional`, `&rest`, etc.), and standard `LOOP` macro keywords resolve through a static lookup table, meaning we can type `car`, `defun`, `&key`, and `loop for x in xs collect x` in lowercase and they just work. Loop keywords are interned in a dedicated `LISP-CASE.LOOP-KEYWORDS` package (or resolved from `COMMON-LISP` if already standard CL symbols like `do`, `when`, `unless`, `if`) to avoid polluting the `COMMON-LISP` package. User names intern exactly as we write them. An explicitly escaped token (`|...|` or `\`) bypasses the resolver entirely and interns exactly. Dialect macros like `defpackage*` and `in-package*` resolve seamlessly through the resolver's inherited-symbol fallback when `(:use :lisp-case)` is present.
 
 In a legacy package, the tokens `defpackage*` and `in-package*` (unqualified, unescaped) resolve through the registry to `LISP-CASE:DEFPACKAGE*` and `LISP-CASE:IN-PACKAGE*`. This makes the initial bootstrap in `CL-USER` work: `(in-package* :my-app)` enters the dialect world from a legacy default package. Every other lowercase token in a legacy package follows stock upcasing. Similarly, inside `with-standard-io-syntax`, `read-from-string*` still activates the Eclector dialect client, and because `with-standard-io-syntax` binds `*package*` to `CL-USER` (`:legacy`), unqualified tokens resolve in legacy mode unless an explicit `:package` argument is passed.
+
+`#.` reader-eval is not intercepted by the dialect reader. A `#.` form inside a dialect file is evaluated with `*package*` set but using the standard `:upcase` reader for any new symbols it interns. Use `eval*` or `compile-file*` for dialect-aware code generation.
 
 ### Macro symbol synthesis: why only `defstruct*` is shadowed
 

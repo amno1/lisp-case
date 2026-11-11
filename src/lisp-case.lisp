@@ -508,7 +508,10 @@
    Note on (:include ...): aliases for inherited slots are created from SBCL's
    defstruct-description via STRUCT-ALL-SLOT-NAMES. In cross-file compilation where
    the parent struct has not yet been loaded into the compile-time image, the
-   :load-toplevel pass completes inherited-slot aliasing when the FASL loads."
+   :load-toplevel pass completes inherited-slot aliasing when the FASL loads.
+   Re-evaluating defstruct* with a different slot list does not remove aliases for
+   removed slots, and does not overwrite existing aliases for kept slots. Redefinition
+   should be treated as additive; use a fresh name if you need to change the slot surface."
   (multiple-value-bind (struct-name options)
       (parse-defstruct-name-and-options name-or-options)
     (let* ((pkg *package*)
