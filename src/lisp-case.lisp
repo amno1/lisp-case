@@ -12,6 +12,7 @@
            #:read-from-string* #:eval* #:compile-file* #:load*
            #:defstruct* #:print-dialect-symbol
            #:register-resolution #:register-compatibility-package
+           #:unregister-compatibility-package
            #:dialect-client #:make-dialect-client
            #:with-dialect-reader
            #:*resolution-table*
@@ -87,6 +88,17 @@
           (t
            (warn "Symbol conflict registering ~A: key '~A' already resolves to ~S, ignoring ~S"
                  package-designator key existing s)))))))
+
+(defun unregister-compatibility-package (package-designator)
+  "Remove entries from *RESOLUTION-TABLE* that resolve to external symbols of PACKAGE-DESIGNATOR."
+  (let ((pkg (find-package package-designator)))
+    (when pkg
+      (do-external-symbols (s pkg)
+        (let* ((key (string-downcase (symbol-name s))))
+          (multiple-value-bind (existing present-p)
+              (gethash key *resolution-table*)
+            (when (and present-p (eq existing s))
+              (remhash key *resolution-table*))))))))
 
 ;; Seed with all external COMMON-LISP symbols.
 (do-external-symbols (s :common-lisp)

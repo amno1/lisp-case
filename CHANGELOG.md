@@ -2,6 +2,13 @@
 
 All notable changes to `lisp-case` are documented in this file.
 
+## [0.2.1] - 2026-11-11
+
+### Added
+- `(unregister-compatibility-package)` to cleanly remove a compatibility package's symbols from `*resolution-table*`.
+- Expanded test coverage for `:inherited` resolution fallback, `register-compatibility-package`/`unregister-compatibility-package`, cross-file `defstruct*` `(:include ...)`, `(:type vector)` + `(:include ...)`, `(:print-function ...)`, `read-from-string*` `:start`/`:end`, and `format` on `nil`/`t` and special-character symbols.
+- Documented `defstruct*` additive redefinition semantics, `#.` reader-eval behavior, `with-standard-io-syntax` behavior, and README Quickstart.
+
 ## [0.2.0] - 2026-11-10
 
 ### Added

@@ -335,15 +335,16 @@
     (delete-package :consumer-pkg)
     (delete-package :legacy-exported)
 
-    ;; register-compatibility-package: exported symbols of a user-registered legacy
-    ;; package resolve in lowercase in dialect mode without (:use ...)
+    ;; register-compatibility-package / unregister-compatibility-package: exported symbols
+    ;; of a user-registered legacy package resolve in lowercase in dialect mode without (:use ...)
     (when (find-package :compat-test) (delete-package :compat-test))
     (eval* "(defpackage :compat-test (:use :cl) (:export #:compat-symbol))" :package :legacy-pkg)
     (intern "COMPAT-SYMBOL" :compat-test)
     (register-compatibility-package :compat-test)
     (assert (eq (read-from-string* "compat-symbol" :package :my-app)
                 (find-symbol "COMPAT-SYMBOL" :compat-test)))
-    (remhash "compat-symbol" lisp-case:*resolution-table*)
+    (unregister-compatibility-package :compat-test)
+    (assert (null (nth-value 1 (gethash "compat-symbol" lisp-case:*resolution-table*))))
     (delete-package :compat-test)
 
     ;; =========================================================
@@ -444,7 +445,9 @@
             (write-line "(in-package :my-app)" out)
             (write-line "(defstruct* (file-b-child (:include file-a-base) (:conc-name fbc-)) beta)" out))
           (let ((fasl-a (compile-file* src-a :verbose nil))
-                (fasl-b (handler-bind ((warning #'muffle-warning))
+                (fasl-b (handler-bind ((warning (lambda (w)
+                                                  (when (search "include" (princ-to-string w) :test #'char-equal)
+                                                    (muffle-warning w)))))
                           (compile-file* src-b :verbose nil))))
             (unwind-protect
                  (progn
