@@ -430,7 +430,11 @@
             (when (find-package :fresh-file-pkg)
               (delete-package :fresh-file-pkg)))))
 
-      ;; 5. Cross-file defstruct* (:include ...): compile file A, compile file B, load A and B
+      ;; 5. Cross-file defstruct* (:include ...): compile file A, compile file B, load A and B.
+      ;; Note: compiling file-a-base populates SBCL's compile-time defstruct-description; if an
+      ;; SBCL version warns when compiling file-b-child before fasl-a is loaded, muffle that
+      ;; expected compile-time warning while verifying that loading fasl-a + fasl-b completes
+      ;; all inherited-slot aliases via the :load-toplevel pass.
       (uiop:with-temporary-file (:pathname src-a :type "lisp")
         (uiop:with-temporary-file (:pathname src-b :type "lisp")
           (with-open-file (out src-a :direction :output :if-exists :supersede)
@@ -440,7 +444,8 @@
             (write-line "(in-package :my-app)" out)
             (write-line "(defstruct* (file-b-child (:include file-a-base) (:conc-name fbc-)) beta)" out))
           (let ((fasl-a (compile-file* src-a :verbose nil))
-                (fasl-b (compile-file* src-b :verbose nil)))
+                (fasl-b (handler-bind ((warning #'muffle-warning))
+                          (compile-file* src-b :verbose nil))))
             (unwind-protect
                  (progn
                    (assert (probe-file fasl-a))
