@@ -71,25 +71,22 @@
 ;;; =============================================================
 
 (defvar *resolution-table* (make-hash-table :test 'equal :synchronized t))
-(defvar *resolution-lock* (sb-thread:make-mutex :name "lisp-case-resolution-lock"))
 
 (defun register-resolution (lower-name symbol)
-  (sb-thread:with-mutex (*resolution-lock*)
-    (setf (gethash lower-name *resolution-table*) symbol)))
+  (setf (gethash lower-name *resolution-table*) symbol))
 
 (defun register-compatibility-package (package-designator)
   "Make PACKAGE's external symbols reachable by lowercase spelling."
-  (sb-thread:with-mutex (*resolution-lock*)
-    (let ((pkg (find-package package-designator)))
-      (do-external-symbols (s pkg)
-        (let* ((key (string-downcase (symbol-name s)))
-               (existing (gethash key *resolution-table*)))
-          (cond
-            ((or (null existing) (eq existing s))
-             (setf (gethash key *resolution-table*) s))
-            (t
-             (warn "Symbol conflict registering ~A: key '~A' already resolves to ~S, ignoring ~S"
-                   package-designator key existing s))))))))
+  (let ((pkg (find-package package-designator)))
+    (do-external-symbols (s pkg)
+      (let* ((key (string-downcase (symbol-name s)))
+             (existing (gethash key *resolution-table*)))
+        (cond
+          ((or (null existing) (eq existing s))
+           (setf (gethash key *resolution-table*) s))
+          (t
+           (warn "Symbol conflict registering ~A: key '~A' already resolves to ~S, ignoring ~S"
+                 package-designator key existing s)))))))
 
 ;; Seed with all external COMMON-LISP symbols.
 (do-external-symbols (s :common-lisp)
@@ -180,8 +177,7 @@
       ;; All-lowercase / no uppercase: try registry, exact symbol, inherited legacy symbol.
       ((notany #'upper-case-p symbol-name)
        (multiple-value-bind (reg-sym reg-present-p)
-           (sb-thread:with-mutex (*resolution-lock*)
-             (gethash symbol-name *resolution-table*))
+           (gethash symbol-name *resolution-table*)
          (if reg-present-p
              reg-sym
              (or (multiple-value-bind (s status) (find-symbol symbol-name package)
@@ -232,8 +228,7 @@
                 (eq package-indicator :current)
                 (member symbol-name '("defpackage*" "in-package*") :test #'string-equal))
            (multiple-value-bind (sym present-p)
-               (sb-thread:with-mutex (*resolution-lock*)
-                 (gethash (string-downcase symbol-name) *resolution-table*))
+               (gethash (string-downcase symbol-name) *resolution-table*)
              (if present-p
                  sym
                  (call-next-method client input-stream :current
