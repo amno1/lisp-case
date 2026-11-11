@@ -100,10 +100,6 @@
             (when (and present-p (eq existing s))
               (remhash key *resolution-table*))))))))
 
-;; Seed with all external COMMON-LISP symbols.
-(do-external-symbols (s :common-lisp)
-  (register-resolution (string-downcase (symbol-name s)) s))
-
 ;; Seed with lambda-list keywords (&key, &optional, &rest, &body, etc.)
 (dolist (s cl:lambda-list-keywords)
   (register-resolution (string-downcase (symbol-name s)) s))
@@ -186,24 +182,32 @@
                               (find-package (string-upcase package-indicator))
                               (error "No package named ~A" package-indicator))))))
     (cond
-      ;; All-lowercase / no uppercase: try registry, exact symbol, inherited legacy symbol.
+      ;; All-lowercase / no uppercase:
       ((notany #'upper-case-p symbol-name)
-       (multiple-value-bind (reg-sym reg-present-p)
-           (gethash symbol-name *resolution-table*)
-         (if reg-present-p
-             reg-sym
-             (or (multiple-value-bind (s status) (find-symbol symbol-name package)
-                   (declare (ignore status))
-                   (when s s))
-                 (multiple-value-bind (s status) (find-symbol (string-upcase symbol-name) package)
-                   (when (and s (eq status :inherited)
-                              (eq (package-case-mode (symbol-package s)) :legacy))
-                     s))
+       (multiple-value-bind (s status) (find-symbol symbol-name package)
+         (if (not (eq package-indicator :current))
+             ;; Explicit package prefix (e.g. elc:make-string): resolve in specified package.
+             (or (if status s nil)
+                 (multiple-value-bind (up-s up-status) (find-symbol (string-upcase symbol-name) package)
+                   (if up-status up-s nil))
                  (if internp
                      (intern symbol-name package)
-                     (multiple-value-bind (s status) (find-symbol symbol-name package)
-                       (declare (ignore status))
-                       (if s s (error "Symbol ~A not found in ~A" symbol-name package))))))))
+                     (error "Symbol ~A not found in ~A" symbol-name package)))
+             ;; Unqualified symbol in current package: check shadowing, registry, exact, inherited.
+             (if (and status (member s (package-shadowing-symbols package)))
+                 s
+                 (multiple-value-bind (reg-sym reg-present-p)
+                     (gethash symbol-name *resolution-table*)
+                   (if reg-present-p
+                       reg-sym
+                       (or (if status s nil)
+                           (multiple-value-bind (up-s up-status) (find-symbol (string-upcase symbol-name) package)
+                             (when (and up-s (eq up-status :inherited)
+                                        (eq (package-case-mode (symbol-package up-s)) :legacy))
+                               up-s))
+                           (if internp
+                               (intern symbol-name package)
+                               (error "Symbol ~A not found in ~A" symbol-name package)))))))))
       ;; Mixed or uppercase: intern exactly if internp.
       (t (if internp
              (intern symbol-name package)
@@ -329,6 +333,14 @@
                      (cond
                        ((member (symbol-name op) '("DEFPACKAGE" "DEFPACKAGE*") :test #'string-equal)
                         (eval form))
+                       ((member (symbol-name op) '("EVAL-WHEN") :test #'string-equal)
+                        (let ((situations (second form)))
+                          (when (or (member :compile-toplevel situations)
+                                    (member 'compile situations)
+                                    (member :execute situations)
+                                    (member 'eval situations))
+                            (dolist (body-form (cddr form))
+                              (eval body-form)))))
                        ((member (symbol-name op) '("IN-PACKAGE" "IN-PACKAGE*") :test #'string-equal)
                         (unless (and (consp (cdr form)) (null (cddr form)))
                           (error "Invalid ~A form ~S: expected exactly one package designator argument"
