@@ -66,7 +66,7 @@ If we do all the case translation in the reader, the compiler only ever sees ord
 
 Standard Common Lisp names, lambda-list keywords (`&key`, `&optional`, `&rest`, etc.), and standard `LOOP` macro keywords resolve through a static lookup table, meaning we can type `car`, `defun`, `&key`, and `loop for x in xs collect x` in lowercase and they just work. Loop keywords are interned in a dedicated `LISP-CASE.LOOP-KEYWORDS` package (or resolved from `COMMON-LISP` if already standard CL symbols like `do`, `when`, `unless`, `if`) to avoid polluting the `COMMON-LISP` package. User names intern exactly as we write them. An explicitly escaped token (`|...|` or `\`) bypasses the resolver entirely and interns exactly. Dialect macros like `defpackage*` and `in-package*` resolve seamlessly through the resolver's inherited-symbol fallback when `(:use :lisp-case)` is present.
 
-In a legacy package, the tokens `defpackage*` and `in-package*` (unqualified, unescaped) resolve through the registry to `LISP-CASE:DEFPACKAGE*` and `LISP-CASE:IN-PACKAGE*`. This makes the initial bootstrap in `CL-USER` work: `(in-package* :my-app)` enters the dialect world from a legacy default package. Every other lowercase token in a legacy package follows stock upcasing.
+In a legacy package, the tokens `defpackage*` and `in-package*` (unqualified, unescaped) resolve through the registry to `LISP-CASE:DEFPACKAGE*` and `LISP-CASE:IN-PACKAGE*`. This makes the initial bootstrap in `CL-USER` work: `(in-package* :my-app)` enters the dialect world from a legacy default package. Every other lowercase token in a legacy package follows stock upcasing. Similarly, inside `with-standard-io-syntax`, `read-from-string*` still activates the Eclector dialect client, and because `with-standard-io-syntax` binds `*package*` to `CL-USER` (`:legacy`), unqualified tokens resolve in legacy mode unless an explicit `:package` argument is passed.
 
 ### Macro symbol synthesis: why only `defstruct*` is shadowed
 
@@ -126,7 +126,7 @@ When active, dialect symbols print case-sensitively, preserving mixed-case packa
 ;; => (10 20 30)
 ```
 
-Because `defstruct` is the only standard macro that synthesizes new symbols via string concatenation, `defstruct*` intercepts that generation so the accessors, predicates, copiers, and constructors get the right case and accept both case styles for keyword arguments across the full option set (`:conc-name`, `:constructor`, `:predicate`, `:copier`, `:include`, `:default-initargs`, `:type`, `:named`, `:initial-offset`, `:print-object`, `:print-function`).
+Because `defstruct` is the only standard macro that synthesizes new symbols via string concatenation, `defstruct*` intercepts that generation so the accessors, predicates, copiers, and constructors get the right case and accept both case styles for keyword arguments across the full option set (`:conc-name`, `:constructor`, `:predicate`, `:copier`, `:include`, `:default-initargs`, `:type`, `:named`, `:initial-offset`, `:print-object`, `:print-function`). Bare `(:constructor)` with no value is rejected (omit `:constructor` for the default `make-<name>` constructor, or pass `(:constructor nil)` to suppress constructor generation). For `(:include ...)` structures, aliases for inherited slots are discovered from SBCL's `defstruct-description`; when compiling a child struct in a separate file whose parent FASL has not yet been loaded into the compile-time image, the `:load-toplevel` pass completes the inherited-slot aliases when the FASL loads.
 
 ## Status
 
@@ -171,7 +171,7 @@ The architecture is deliberately split into a portable core and an implementatio
   * **Package-local nicknames (`sb-ext:package-local-nicknames`):** Used by the printer prefix generator to respect local package nicknames.
   * **Structure slot introspection (`sb-kernel:find-defstruct-description`, `sb-int:info`):** Used by `defstruct*` to discover inherited slots for `(:include ...)` structures; a fallback to direct slot specifications is already built in.
   * **Top-level REPL hook (`sb-int:*repl-read-form-fun*`):** Used by the optional `(install-repl-patch)` / `(uninstall-repl-patch)` helpers. This internal hook is version-fragile and is not required when using the portable `(lisp-case:repl)`.
-  * **Synchronized hash tables and mutexes (`sb-thread:make-mutex`, `sb-thread:with-mutex`):** Used to guard concurrent access to `*resolution-table*` and `*package-case-modes*` (portable via `bordeaux-threads`).
+  * **Synchronized hash tables (`:synchronized t` on `make-hash-table`):** `*resolution-table*` and `*package-case-modes*` use `:synchronized t`; no external mutex is needed for reads or single-key writes, and `register-compatibility-package` is safe to call at any time.
 * **Target hooks on other implementations (contributions welcome):**
   * **CCL (Clozure CL):** `ccl::write-pname` / `ccl::write-symbol` and `ccl:package-local-nicknames`.
   * **ECL / ABCL / CLISP:** TBD — contributions welcome.
