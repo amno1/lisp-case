@@ -2,6 +2,19 @@
 
 All notable changes to `lisp-case` are documented in this file.
 
+## [0.2.2] - 2026-11-12
+
+### Fixed
+- `read-dialect-file-forms` no longer evaluates `:execute`/`eval` `eval-when` bodies at read time; only compile-time situations are evaluated (and documented as running at read and compile time).
+- Uninterned symbols with uppercase names (e.g. `(make-symbol "FOO")`) now print as `#:FOO` in dialect packages and round-trip.
+- `install-printer-patch` records the pre-existing `sb-impl::output-symbol` definition (never its own patch) and `uninstall-printer-patch` restores it.
+
+### Changed
+- Removed redundant `apply-case-to-unescaped` calls on the unescaped path.
+
+### Added
+- Tests for repeated printer-patch install and for a package created entirely through `eval*`.
+
 ## [0.2.1] - 2026-11-11
 
 ### Added

@@ -241,7 +241,7 @@
       ((null package-indicator)
        (make-symbol (if (or escape-p (eq mode :dialect))
                         symbol-name
-                        (apply-case-to-unescaped symbol-name *current-escape-ranges* #'char-upcase))))
+                        (string-upcase symbol-name))))
       ;; Keywords: exact match first for identity stability, then legacy uppercase fallback, then intern exact.
       ((eq package-indicator :keyword)
        (if escape-p
@@ -269,7 +269,7 @@
              (call-next-method client input-stream canon
                                (if escape-p
                                    symbol-name
-                                   (apply-case-to-unescaped symbol-name *current-escape-ranges* #'char-upcase))
+                                   (string-upcase symbol-name))
                                internp))))
       ;; Dialect packages: run the resolver.
       (:dialect
@@ -333,7 +333,11 @@
 
 (defun read-dialect-file-forms (stream)
   "Read forms from STREAM under dialect reader, keeping *package* synchronized
-   when top-level DEFPACKAGE / DEFPACKAGE* / IN-PACKAGE forms are read."
+   when top-level DEFPACKAGE / DEFPACKAGE* / IN-PACKAGE forms are read.
+   Bodies of (EVAL-WHEN (:COMPILE-TOPLEVEL ...) ...) are evaluated here, at read
+   time, so later forms read correctly; COMPILE-FILE* then compiles the same
+   forms, so such bodies run twice (once at read time, once at compile time).
+   Keep them idempotent.  :EXECUTE / EVAL situations are not evaluated here."
   (let ((eof (list :eof))
         (forms nil))
     (with-dialect-reader
@@ -348,10 +352,10 @@
                         (eval form))
                        ((member (symbol-name op) '("EVAL-WHEN") :test #'string-equal)
                         (let ((situations (second form)))
+                          ;; Only compile-time situations affect later reads;
+                          ;; :execute/eval bodies run when the file is loaded.
                           (when (or (member :compile-toplevel situations)
-                                    (member 'compile situations)
-                                    (member :execute situations)
-                                    (member 'eval situations))
+                                    (member 'compile situations))
                             (dolist (body-form (cddr form))
                               (eval body-form)))))
                        ((member (symbol-name op) '("IN-PACKAGE" "IN-PACKAGE*") :test #'string-equal)

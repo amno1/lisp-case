@@ -487,6 +487,9 @@
          (progn
            (install-printer-patch)
            (install-printer-patch) ; idempotent; no corruption of *original-output-symbol*
+           ;; A second install must not record the patch as the "original".
+           (assert (not (eq lisp-case:*original-output-symbol* #'lisp-case:lisp-case-output-symbol)))
+           (assert (not (eq lisp-case::*printer-patch-saved* #'lisp-case:lisp-case-output-symbol)))
            (assert (eq (fdefinition 'sb-impl::output-symbol) #'lisp-case:lisp-case-output-symbol))
 
            ;; Legacy package: fast path must produce identical output to stock
@@ -553,6 +556,8 @@
              (assert (string= (format nil "~S" :test) ":TEST"))
              (assert (string= (format nil "~S" :|foo|) ":|foo|"))
              (assert (string= (format nil "~S" g-sym) "#:|x|"))
+             (assert (string= (prin1-to-string (make-symbol "FOO")) "#:FOO"))
+             (assert (string= (symbol-name (read-from-string* (prin1-to-string (make-symbol "FOO")))) "FOO"))
              (assert (string= (format nil "~A" nil) "NIL"))
              (assert (string= (format nil "~A" t) "T"))
              (assert (string= (format nil "~S" nil) "nil"))
@@ -891,6 +896,21 @@
     (with-standard-io-syntax
       (assert (eq (read-from-string* "foo") 'cl-user::foo))
       (assert (eq (read-from-string* "foo" :package :my-app) 'my-app::|foo|)))
+    ;; Package and symbol created entirely from EVAL* strings: the keyword
+    ;; :evalonly-pkg exists nowhere else, so the dialect reader must intern it
+    ;; as :|evalonly-pkg| (no uppercase keyword to fall back to) and the
+    ;; package gets that exact lowercase name.
+    (assert (null (find-symbol "EVALONLY-PKG" :keyword)))
+    (let ((made (eval* "(progn (defpackage* :evalonly-pkg (:use) (:case-mode :dialect))
+                               (intern \"zed\" :evalonly-pkg))"
+                       :package :my-app)))
+      (unwind-protect
+           (progn
+             (assert (find-package "evalonly-pkg"))
+             (assert (null (find-package "EVALONLY-PKG")))
+             (assert (eq (package-case-mode "evalonly-pkg") :dialect))
+             (assert (eq (read-from-string* "evalonly-pkg::zed" :package :my-app) made)))
+        (delete-package "evalonly-pkg")))
     ;; install-simple-mode (the CL3 :invert trick on a temporary readtable)
     (let ((rt (copy-readtable nil)))
       (assert (eq (install-simple-mode rt) rt))

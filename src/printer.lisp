@@ -9,6 +9,9 @@
 (in-package :lisp-case)
 
 ;; Save a pointer to the original SBCL printer function once.
+(defvar *printer-patch-saved* nil
+  "The SB-IMPL::OUTPUT-SYMBOL definition in place when INSTALL-PRINTER-PATCH ran.")
+
 (defvar *original-output-symbol*
   (if (boundp '*original-output-symbol*)
       *original-output-symbol*
@@ -102,6 +105,14 @@
            (t
             (output-escaped-token name stream))))
 
+        ;; Uninterned symbol read in a dialect *package*: the reader keeps
+        ;; unescaped names verbatim, so print an uppercase name verbatim.
+        ((and (null sym-pkg)
+              (eq (package-case-mode current) :dialect)
+              (notany #'lower-case-p name)
+              (every #'graphic-identifier-char-p name))
+         (write-string name stream))
+
         ;; Registered CL or legacy symbol: print in lowercase (e.g., 'car', 'nil')
         ((or (and reg-present-p (eq reg-sym symbol))
              (and (eq (package-case-mode sym-pkg) :legacy)
@@ -129,11 +140,16 @@
   "Hijack sb-impl::output-symbol with lisp-case printer semantics."
   (unless (fboundp 'sb-impl::output-symbol)
     (error "SBCL internals not found: sb-impl::output-symbol is missing"))
+  (let ((current (fdefinition 'sb-impl::output-symbol)))
+    (unless (eq current #'lisp-case-output-symbol)
+      (setf *printer-patch-saved* current)))
   (sb-ext:without-package-locks
     (setf (fdefinition 'sb-impl::output-symbol) #'lisp-case-output-symbol)))
 
 (defun uninstall-printer-patch ()
   "Restore SBCL's original sb-impl::output-symbol."
-  (when *original-output-symbol*
-    (sb-ext:without-package-locks
-      (setf (fdefinition 'sb-impl::output-symbol) *original-output-symbol*))))
+  (let ((target (or *printer-patch-saved* *original-output-symbol*)))
+    (when target
+      (sb-ext:without-package-locks
+        (setf (fdefinition 'sb-impl::output-symbol) target))
+      (setf *printer-patch-saved* nil))))
