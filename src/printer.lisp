@@ -44,11 +44,12 @@
 (defun print-dialect-symbol-full (symbol sym-pkg stream)
   "Prints a dialect symbol, reconstructing ANSI package prefix and escape rules."
   (let* ((name (symbol-name symbol))
+         (down (string-downcase name))
          (current *package*)
          (readably *print-readably*)
          (escape (or *print-escape* readably)))
     (multiple-value-bind (reg-sym reg-present-p)
-        (gethash (string-downcase name) *resolution-table*)
+        (gethash down *resolution-table*)
 
       ;; 1. Prefix Generation (only if escaping is enabled)
       (when escape
@@ -118,7 +119,7 @@
              (and (eq (package-case-mode sym-pkg) :legacy)
                   (notany #'lower-case-p name)
                   (every #'graphic-identifier-char-p name)))
-         (write-string (string-downcase name) stream))
+         (write-string down stream))
 
         ;; Otherwise it's a dialect user symbol: print escaped to preserve case
         (t

@@ -36,14 +36,35 @@
 ;;; 1. Per-package case mode
 ;;; =============================================================
 
-(defvar *package-case-modes* (make-hash-table :test 'eq :synchronized t))
+;;; Both global tables are copy-on-write: readers do an unsynchronized GETHASH on
+;;; whatever table the variable holds; writers copy under *TABLE-LOCK* and swap.
+;;; (A :SYNCHRONIZED table takes a mutex on every read.)
+(defvar *table-lock* (sb-thread:make-mutex :name "lisp-case tables"))
+
+(defvar *package-case-modes* (make-hash-table :test 'eq))
+
+(defun copy-table (table)
+  (let ((new (make-hash-table :test (hash-table-test table)
+                              :size (max 16 (hash-table-count table)))))
+    (maphash (lambda (k v) (setf (gethash k new) v)) table)
+    new))
+
+(defmacro with-table-update ((var place) &body body)
+  "Run BODY with VAR bound to a private copy of the table in PLACE, then publish it."
+  `(sb-thread:with-recursive-lock (*table-lock*)
+     (let ((,var (copy-table ,place)))
+       (multiple-value-prog1 (progn ,@body)
+         (setf ,place ,var)))))
 
 (defun package-case-mode (package)
-  (gethash (find-package package) *package-case-modes* :legacy))
+  (gethash (if (packagep package) package (find-package package))
+           *package-case-modes* :legacy))
 
 (defun (setf package-case-mode) (mode package)
   (check-type mode (member :legacy :dialect))
-  (setf (gethash (find-package package) *package-case-modes*) mode))
+  (let ((pkg (find-package package)))
+    (with-table-update (table *package-case-modes*)
+      (setf (gethash pkg table) mode))))
 
 (defmacro defpackage* (name &body options)
   "Like CL:DEFPACKAGE but accepts (:case-mode :legacy | :dialect).
@@ -71,41 +92,47 @@
 ;;; 2. Resolution table: lowercase token -> symbol
 ;;; =============================================================
 
-(defvar *resolution-table* (make-hash-table :test 'equal :synchronized t))
+(defvar *resolution-table* (make-hash-table :test 'equal))
 
 (defun register-resolution (lower-name symbol)
-  (setf (gethash lower-name *resolution-table*) symbol))
+  (with-table-update (table *resolution-table*)
+    (setf (gethash lower-name table) symbol)))
 
 (defun register-compatibility-package (package-designator)
   "Make PACKAGE's external symbols reachable by lowercase spelling."
   (let ((pkg (find-package package-designator)))
-    (do-external-symbols (s pkg)
-      (let* ((key (string-downcase (symbol-name s)))
-             (existing (gethash key *resolution-table*)))
-        (cond
-          ((or (null existing) (eq existing s))
-           (setf (gethash key *resolution-table*) s))
-          (t
-           (warn "Symbol conflict registering ~A: key '~A' already resolves to ~S, ignoring ~S"
-                 package-designator key existing s)))))))
+    (with-table-update (table *resolution-table*)
+      (do-external-symbols (s pkg)
+        (let* ((key (string-downcase (symbol-name s)))
+               (existing (gethash key table)))
+          (cond
+            ((or (null existing) (eq existing s))
+             (setf (gethash key table) s))
+            (t
+             (warn "Symbol conflict registering ~A: key '~A' already resolves to ~S, ignoring ~S"
+                   package-designator key existing s))))))))
 
 (defun unregister-compatibility-package (package-designator)
   "Remove entries from *RESOLUTION-TABLE* that resolve to external symbols of PACKAGE-DESIGNATOR."
   (let ((pkg (find-package package-designator)))
     (when pkg
-      (do-external-symbols (s pkg)
-        (let* ((key (string-downcase (symbol-name s))))
-          (multiple-value-bind (existing present-p)
-              (gethash key *resolution-table*)
-            (when (and present-p (eq existing s))
-              (remhash key *resolution-table*))))))))
+      (with-table-update (table *resolution-table*)
+        (do-external-symbols (s pkg)
+          (let* ((key (string-downcase (symbol-name s))))
+            (multiple-value-bind (existing present-p)
+                (gethash key table)
+              (when (and present-p (eq existing s))
+                (remhash key table)))))))))
 
-;; Seed with lambda-list keywords (&key, &optional, &rest, &body, etc.)
-(dolist (s cl:lambda-list-keywords)
-  (register-resolution (string-downcase (symbol-name s)) s))
+;; Seed with lambda-list keywords (&key, &optional, &rest, &body, etc.),
+;; publishing the new table once.
+(with-table-update (table *resolution-table*)
+  (dolist (s cl:lambda-list-keywords)
+    (setf (gethash (string-downcase (symbol-name s)) table) s)))
 
 ;; Seed with standard LOOP macro keywords in dedicated package to avoid COMMON-LISP pollution.
-(dolist (name '("for" "in" "on" "do" "doing" "collect" "collecting" "append" "appending"
+(with-table-update (table *resolution-table*)
+ (dolist (name '("for" "in" "on" "do" "doing" "collect" "collecting" "append" "appending"
                 "nconc" "nconcing" "count" "counting" "sum" "summing" "maximize" "maximizing"
                 "minimize" "minimizing" "into" "when" "unless" "if" "then" "else" "end" "it"
                 "and" "or" "return" "finally" "initially" "while" "until" "always" "never"
@@ -116,7 +143,7 @@
                 "external-symbol" "external-symbols"))
   (let ((sym (or (find-symbol (string-upcase name) :common-lisp)
                  (intern (string-upcase name) :lisp-case.loop-keywords))))
-    (register-resolution name sym)))
+    (setf (gethash name table) sym))))
 
 ;;; =============================================================
 ;;; 3. Eclector client and escape capture
@@ -178,14 +205,21 @@
 ;;; 5. Dialect resolver
 ;;; =============================================================
 
-(defun resolve-dialect-symbol (package-indicator symbol-name internp)
+(defun indicator-package (package-indicator)
+  "The package PACKAGE-INDICATOR designates, or NIL if there is none."
+  (cond ((eq package-indicator :current) *package*)
+        ((eq package-indicator :keyword) (find-package :keyword))
+        ((null package-indicator) nil)
+        (t (or (find-package package-indicator)
+               (find-package (string-upcase package-indicator))))))
+
+(defun resolve-dialect-symbol (package-indicator symbol-name internp &optional resolved-package)
+  "RESOLVED-PACKAGE, if given, is the package PACKAGE-INDICATOR designates."
   (let* ((explicit-p (not (or (null package-indicator)
                               (eq package-indicator :current))))
-         (package (cond ((eq package-indicator :current) *package*)
-                        ((eq package-indicator :keyword) (find-package :keyword))
-                        (t (or (find-package package-indicator)
-                               (find-package (string-upcase package-indicator))
-                               (error "No package named ~A" package-indicator))))))
+         (package (or resolved-package
+                      (indicator-package package-indicator)
+                      (error "No package named ~A" package-indicator))))
     (cond
       ;; All-lowercase / no uppercase:
       ((notany #'upper-case-p symbol-name)
@@ -199,12 +233,13 @@
                   (if (and up-status (member up-status '(:inherited :internal :external))
                            (eq (package-case-mode (symbol-package up-s)) :legacy))
                       up-s
-                      (if (or internp (eq (package-case-mode package) :dialect))
-                          (let ((sym (intern symbol-name package)))
-                            (when (eq (package-case-mode package) :dialect)
-                              (export sym package))
-                            sym)
-                          (error "Symbol ~A not found in ~A" symbol-name package)))))))
+                      (let ((dialect-p (eq (package-case-mode package) :dialect)))
+                        (if (or internp dialect-p)
+                            (let ((sym (intern symbol-name package)))
+                              (when dialect-p
+                                (export sym package))
+                              sym)
+                            (error "Symbol ~A not found in ~A" symbol-name package))))))))
          ;; Current package: find-symbol first, then table, then legacy uppercase fallback, then intern.
          (t
           (multiple-value-bind (s status) (find-symbol symbol-name package)
@@ -234,12 +269,11 @@
 
 (defmethod eclector.reader:interpret-symbol
     ((client dialect-client) input-stream package-indicator symbol-name internp)
-  (let* ((escape-p (not (null *current-escape-ranges*)))
-         (mode (package-mode-for-indicator package-indicator)))
+  (let ((escape-p (not (null *current-escape-ranges*))))
     (cond
       ;; Uninterned symbols (#:foo). Fall back to current package mode.
       ((null package-indicator)
-       (make-symbol (if (or escape-p (eq mode :dialect))
+       (make-symbol (if (or escape-p (eq (package-case-mode *package*) :dialect))
                         symbol-name
                         (string-upcase symbol-name))))
       ;; Keywords: exact match first for identity stability, then legacy uppercase fallback, then intern exact.
@@ -251,32 +285,36 @@
                    (find-symbol (string-upcase symbol-name) :keyword)
                    (intern symbol-name :keyword))
                (intern symbol-name :keyword))))
-      ;; Legacy packages: stock upcasing, but preserve escapes.
-      ((eq mode :legacy)
-       (if (and (not escape-p)
-                (eq package-indicator :current)
-                (member symbol-name '("defpackage*" "in-package*") :test #'string-equal))
-           (multiple-value-bind (sym present-p)
-               (gethash (string-downcase symbol-name) *resolution-table*)
-             (if present-p
-                 sym
-                 (call-next-method client input-stream :current
-                                   (apply-case-to-unescaped symbol-name
-                                                            *current-escape-ranges*
-                                                            #'char-upcase)
-                                   internp)))
-           (let ((canon (canonical-package-indicator package-indicator)))
-             (call-next-method client input-stream canon
-                               (if escape-p
-                                   symbol-name
-                                   (string-upcase symbol-name))
-                               internp))))
-      ;; Dialect packages: run the resolver.
-      (:dialect
-       (if escape-p
-           (let ((canon (canonical-package-indicator package-indicator)))
-             (call-next-method client input-stream canon symbol-name internp))
-           (resolve-dialect-symbol package-indicator symbol-name internp))))))
+      ;; Escaped tokens are taken verbatim in either mode; no mode lookup needed.
+      (escape-p
+       (call-next-method client input-stream
+                         (canonical-package-indicator package-indicator)
+                         symbol-name internp))
+      (t
+       (let* ((pkg (indicator-package package-indicator))
+              (mode (if pkg (package-case-mode pkg) :legacy)))
+         (cond
+           ;; Legacy packages: stock upcasing.
+           ((eq mode :legacy)
+            (if (and (eq package-indicator :current)
+                     ;; both bootstrap names contain a star: cheap pre-check
+                     (find #\* symbol-name)
+                     (member symbol-name '("defpackage*" "in-package*") :test #'string-equal))
+                (multiple-value-bind (sym present-p)
+                    (gethash (string-downcase symbol-name) *resolution-table*)
+                  (if present-p
+                      sym
+                      (call-next-method client input-stream :current
+                                        (string-upcase symbol-name)
+                                        internp)))
+                (call-next-method client input-stream
+                                  (if (and pkg (not (eq package-indicator :current)))
+                                      (package-name pkg)
+                                      package-indicator)
+                                  (string-upcase symbol-name)
+                                  internp)))
+           ;; Dialect packages: run the resolver.
+           (t (resolve-dialect-symbol package-indicator symbol-name internp pkg))))))))
 
 ;;; =============================================================
 ;;; 7. Readtable and reader macro

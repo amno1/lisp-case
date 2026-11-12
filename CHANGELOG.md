@@ -2,6 +2,20 @@
 
 All notable changes to `lisp-case` are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- `*resolution-table*` and `*package-case-modes*` are copy-on-write: plain hash tables, writers copy under a lock and swap, readers take no mutex. `register-compatibility-package` copies once per package; the load-time keyword seeds publish one table each.
+- The reader skips the package-mode lookup for escaped, keyword, and uninterned tokens, where the mode was unused.
+- New `indicator-package` resolves a package indicator once per token; `resolve-dialect-symbol` takes the resolved package as an optional argument (was up to three `find-package` calls).
+- The legacy-path check for `defpackage*`/`in-package*` first tests for `*`, which both names contain.
+- `package-case-mode` skips `find-package` when given a package; the printer downcases a name once; the explicit-package branch of `resolve-dialect-symbol` computes the package mode once.
+- Measured effect on `bench/reader-cost.lisp` (el-fmt): extra cost over plain Eclector for CL symbols 27 -> 17 ns/char, escaped symbols 5 -> 1.6, package-qualified 12.6 -> 7.8; strings and numbers unchanged.
+
+### Tried and left out
+- Table-first lookup (register `COMMON-LISP` externals and consult the table before `find-symbol`): changes how `car` resolves in shadowing packages and in packages that do not `:use :cl`, and a plain reorder of the lookups lets an inherited legacy symbol beat a registered override (`defstruct` -> `defstruct*`).
+- A stack-allocated upcase buffer for keyword lookup: no measurable change (about 7.3 ns/char either way).
+
 ## [0.2.2] - 2026-11-12
 
 ### Fixed
