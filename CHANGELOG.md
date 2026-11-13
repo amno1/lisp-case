@@ -11,6 +11,9 @@ All notable changes to `lisp-case` are documented in this file.
 - The legacy-path check for `defpackage*`/`in-package*` first tests for `*`, which both names contain.
 - `package-case-mode` skips `find-package` when given a package; the printer downcases a name once; the explicit-package branch of `resolve-dialect-symbol` computes the package mode once.
 - Measured effect on `bench/reader-cost.lisp` (el-fmt): extra cost over plain Eclector for CL symbols 27 -> 17 ns/char, escaped symbols 5 -> 1.6, package-qualified 12.6 -> 7.8; strings and numbers unchanged.
+- `defstruct*` aliasing moved into `%alias-struct` (compiled under `lisp-case`'s policy, calling `struct-all-slot-names` once per struct) so user files compiled with `(optimize (speed 3) (safety 0))` emit zero compiler notes from macro-generated aliasing code.
+- `alias-generated` now installs compiler macros for dialect accessors and `(setf ...)` at compile time (even before `fboundp`), allowing SBCL to inline slot access, propagate slot types, and avoid undefined-function style warnings for uppercase structs and CL-named slots in the same file.
+- `alias-constructor` and custom 1-arg `(:constructor name)` forms now install `%constructor-compiler-macro` to remap constant keyword arguments at compile time, bypassing the `&rest` / `apply` wrapper.
 
 ### Tried and left out
 - Table-first lookup (register `COMMON-LISP` externals and consult the table before `find-symbol`): changes how `car` resolves in shadowing packages and in packages that do not `:use :cl`, and a plain reorder of the lookups lets an inherited legacy symbol beat a registered override (`defstruct` -> `defstruct*`).
