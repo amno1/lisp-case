@@ -636,8 +636,9 @@
                       &optional custom-kw-ctors)
   "Create dialect aliases for STRUCT-NAME's slot accessors and default
    constructor, predicate, and copier in PACKAGE."
-  (let ((sn (symbol-name struct-name)))
-    (dolist (slot (struct-all-slot-names struct-name effective-slots))
+  (let ((sn (symbol-name struct-name))
+        (all-slots (struct-all-slot-names struct-name effective-slots)))
+    (dolist (slot all-slots)
       (let ((ss (string-downcase (string slot))))
         (alias-generated package
                          (format nil "~a~a" conc-prefix ss)
@@ -646,11 +647,9 @@
       (alias-constructor package
                            (format nil "make-~a" sn)
                            (format nil "MAKE-~a" sn)
-                           effective-slots
-                           struct-name))
+                           all-slots))
     (dolist (pair custom-kw-ctors)
-      (alias-constructor package (car pair) (cdr pair)
-                         effective-slots struct-name))
+      (alias-constructor package (car pair) (cdr pair) all-slots))
     (when default-pred-p
       (alias-generated package
                          (format nil "~a-p" sn)
