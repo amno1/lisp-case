@@ -87,7 +87,7 @@ In a legacy package, the tokens `defpackage*` and `in-package*` (unqualified, un
 
 An audit of the Common Lisp HyperSpec (CLHS) confirms that `defstruct` is the **only** standard Common Lisp macro that synthesizes new user-visible symbol names via string concatenation (`make-<name>`, `<name>-p`, `copy-<name>`, and `<name>-<slot>`). Under standard ANSI `cl:defstruct`, those fixed prefixes and suffixes are concatenated in uppercase (`MAKE-user-data`, `user-data-P`, `COPY-user-data`).
 
-All other standard defining macros — `defclass`, `define-condition`, `defgeneric`, `defmethod`, `deftype`, `define-compiler-macro`, `define-symbol-macro`, `define-modify-macro`, `defsetf`, `define-setf-expander`, and `defmacro` — take every user-visible class, condition, generic function, reader, writer, accessor, or expander symbol directly from the forms supplied by the programmer, without synthesizing new names behind the scenes. Consequently, `lisp-case` does not need a broader shadow macro bundle: routing `defstruct` to `defstruct*` in the resolution table is sufficient for the entire standard macro surface.
+All other standard defining macros -- `defclass`, `define-condition`, `defgeneric`, `defmethod`, `deftype`, `define-compiler-macro`, `define-symbol-macro`, `define-modify-macro`, `defsetf`, `define-setf-expander`, and `defmacro` -- take every user-visible class, condition, generic function, reader, writer, accessor, or expander symbol directly from the forms supplied by the programmer, without synthesizing new names behind the scenes. Consequently, `lisp-case` does not need a broader shadow macro bundle: routing `defstruct` to `defstruct*` in the resolution table is sufficient for the entire standard macro surface.
 
 Package modes default to `:legacy` so are backward compatible by default. To use this dialect in a package, opt in:
 
@@ -111,7 +111,7 @@ To revert to the stock SBCL printer at any time:
 (lisp-case:uninstall-printer-patch)
 ```
 
-When active, dialect symbols print case-sensitively, preserving mixed-case package prefixes and local nicknames, while standard CL symbols print lowercase in dialect packages. In `:legacy` packages, the printer uses a zero-overhead fast-path fallback to stock SBCL printing. The test suite verifies this hook and cleans up afterwards, leaving the host image in its original unpatched state.
+When active, dialect symbols print case-sensitively, preserving mixed-case package prefixes and local nicknames, while standard CL symbols print lowercase in dialect packages. In `:legacy` packages, the printer uses a zero-overhead fast-path fallback to stock SBCL printing. The test suite verifies this hook and cleans up afterwards, leaving the host image in its original unpatched state. Note: `uninstall-printer-patch` also validates printer internals via `check-printer-internals` before restoring, ensuring consistent safety checks across both operations.
 
 ## Example
 
@@ -165,14 +165,14 @@ The question of case sensitivity in Common Lisp has surfaced repeatedly over the
 
 * **Allegro CL Modern Mode:** Replaces the runtime image's symbol case convention globally so `COMMON-LISP` symbols live in lowercase (`car`, `defun`). This gives true lowercase symbols everywhere, but requires a separate non-ANSI runtime image, breaks standard FASL compatibility, and causes friction with portable libraries that assume uppercase `SYMBOL-NAME`s.
 * **CLISP Case-Sensitive Packages (`CS-COMMON-LISP`):** Introduces per-package `:case-sensitive` / `:case-inverted` modes alongside a parallel `CS-COMMON-LISP` (`CS-CL`) package hierarchy. While per-package isolation is clean, code must import from the implementation-specific `CS-CL` package rather than standard `CL`.
-* **CL3 and `:invert` Readtable Case (`install-simple-mode`):** Setting `(setf (readtable-case *readtable*) :invert)` flips all-lowercase tokens to uppercase (so `car` reads as `CL:CAR`) and all-uppercase tokens to lowercase, while preserving mixed-case (`Foo`). It is a one-line standard mechanism — exposed in this library as `(lisp-case:install-simple-mode)` for users who want only the `:invert` trick — but it provides no per-package policy, inverts `SYMBOL-NAME`s of lowercase user symbols (`(symbol-name 'foo)` becomes `"FOO"`), and does not address `defstruct` helper synthesis.
+* **CL3 and `:invert` Readtable Case (`install-simple-mode`):** Setting `(setf (readtable-case *readtable*) :invert)` flips all-lowercase tokens to uppercase (so `car` reads as `CL:CAR`) and all-uppercase tokens to lowercase, while preserving mixed-case (`Foo`). It is a one-line standard mechanism -- exposed in this library as `(lisp-case:install-simple-mode)` for users who want only the `:invert` trick -- but it provides no per-package policy, inverts `SYMBOL-NAME`s of lowercase user symbols (`(symbol-name 'foo)` becomes `"FOO"`), and does not address `defstruct` helper synthesis.
 
 `lisp-case` keeps the standard uppercase `COMMON-LISP` runtime and standard FASL files intact, preserves exact `SYMBOL-NAME` case for dialect user symbols (`(symbol-name 'foo)` is `"foo"`), enforces policy per package, and bridges `defstruct` synthesis via `defstruct*`.
 
 ## Requirements
 
-* **SBCL 2.6.9 (tested locally; CI configured for 2.4.11 / 2.5.11 / 2.6.9).** `lisp-case` is currently **SBCL-only**. If `sb-impl::output-symbol` is missing in an incompatible SBCL build, `install-printer-patch` and `uninstall-printer-patch` signal an error naming the running SBCL version rather than failing silently. Other implementations are welcome as ports — see **Porting notes** below.
-* **[Eclector](https://github.com/s-expressionists/Eclector)** (via Quicklisp) — required for custom reader token interpretation.
+* **SBCL 2.6.9 (tested locally; CI configured for 2.4.11 / 2.5.11 / 2.6.9).** `lisp-case` is currently **SBCL-only**. If `sb-impl::output-symbol` is missing in an incompatible SBCL build, `install-printer-patch` and `uninstall-printer-patch` signal an error naming the running SBCL version rather than failing silently. Other implementations are welcome as ports -- see **Porting notes** below.
+* **[Eclector](https://github.com/s-expressionists/Eclector)** (via Quicklisp) -- required for custom reader token interpretation.
 
 ## Porting notes
 
@@ -189,11 +189,12 @@ The architecture is deliberately split into a portable core and an implementatio
   * **Package-local nicknames (`sb-ext:package-local-nicknames`):** Used by the printer prefix generator to respect local package nicknames.
   * **Structure slot introspection (`sb-kernel:find-defstruct-description`, `sb-int:info`):** Used by `defstruct*` to discover inherited slots for `(:include ...)` structures; a fallback to direct slot specifications is already built in.
   * **Top-level REPL hook (`sb-int:*repl-read-form-fun*`):** Used by the optional `(install-repl-patch)` / `(uninstall-repl-patch)` helpers. This internal hook is version-fragile and is not required when using the portable `(lisp-case:repl)`.
+  * **Deleted package detection in `*struct-aliases*` (`(null (package-name pkg))`):** `prune-dead-package-struct-aliases` relies on SBCL's behavior where `(package-name pkg)` returns `NIL` once a package is deleted with `cl:delete-package`. Ports to other Common Lisp implementations should check their implementation's deleted-package predicate or naming convention.
   * **Copy-on-write hash tables:** `*resolution-table*` and `*package-case-modes*` are plain (unsynchronized) hash tables. Readers do an ordinary `gethash` on whatever table the variable currently holds, with no lock. Writers (`register-resolution`, `register-compatibility-package`, `unregister-compatibility-package`, `(setf package-case-mode)`) copy the table under a mutex, modify the copy, and swap it in with a single store, so a reader sees either the old or the new table, never a partial one. `register-compatibility-package` copies once per package, not once per symbol, and is safe to call at any time. Code that mutates these tables directly with `(setf (gethash ...))` bypasses this and is not thread-safe; use the registration functions.
 
 * **Target hooks on other implementations (contributions welcome):**
   * **CCL (Clozure CL):** `ccl::write-pname` / `ccl::write-symbol` and `ccl:package-local-nicknames`.
-  * **ECL / ABCL / CLISP:** TBD — contributions welcome.
+  * **ECL / ABCL / CLISP:** TBD -- contributions welcome.
 
 * **ASDF system layout for ports:**
   * `lisp-case.asd` can select implementation backends via `:if-feature`:

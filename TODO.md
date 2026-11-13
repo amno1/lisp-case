@@ -1,4 +1,4 @@
-# lisp-case — TODO
+# lisp-case -- TODO
 
 ## Blockers (Publish)
 
@@ -34,7 +34,7 @@ Goal: callers (such as `el-fmt` and `gage4`) can compile `defstruct*` forms unde
 
 ## Post-release / nice-to-have
 
-- [ ] Add a `bench/` directory with `reader-cost.lisp` and a `defstruct*` accessor benchmark script.
+- [x] Add a `bench/` directory with `reader-cost.lisp` and `defstruct-bench.lisp` (wired into `make bench`).
 - [ ] CCL port (`ccl::write-pname` / `ccl::write-symbol`, `ccl:package-local-nicknames`) with `:if-feature` dispatch in `lisp-case.asd`.
 - [ ] Quicklisp submission once CI is green on a tagged release.
 - [ ] Evaluate whether `install-simple-mode` (`:invert`) should stay in `lisp-case` or move to a separate utility.

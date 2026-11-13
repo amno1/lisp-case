@@ -22,6 +22,7 @@ All notable changes to `lisp-case` are documented in this file.
 - Fixed keyword reading in `:legacy` packages so unescaped keywords always upcase (matching the README semantics table) instead of returning pre-existing lowercase dialect keywords.
 - Dropped the `:dialect` package nickname on `:lisp-case` to avoid user package-name collisions.
 - `defstruct*` redefinition now warns and unbinds stale distinct dialect aliases when slots or prefixes change.
+- Added `bench/` directory with `reader-cost.lisp` (measuring reader overhead vs plain Eclector) and `defstruct-bench.lisp` (measuring slot access, writes, and constructors against stock `cl:defstruct` under `speed 3`), executable standalone and via `make bench`.
 - Added `check-printer-internals` guard on `sb-impl::output-symbol`, GitHub Actions CI workflow (`.github/workflows/ci.yml`), `TODO.md`, and expanded tests in Sections D, F, G, J, R, S, and T.
 
 ### Tried and left out
@@ -56,7 +57,7 @@ All notable changes to `lisp-case` are documented in this file.
 - Optional SBCL REPL reader patch via `(install-repl-patch)` and `(uninstall-repl-patch)`.
 - `(install-simple-mode)` helper for setting `:invert` readtable case.
 - `:allow-trailing` keyword option on `read-from-string*`.
-- Comprehensive verification test suite (Sections A–R) covering standard CL macros (`defclass`, `define-condition`, `defgeneric`/`defmethod`, `deftype`, `defsetf`, `define-setf-expander`, `define-compiler-macro`, `define-symbol-macro`, `define-modify-macro`, `defmacro`), package macros (`defpackage`/`defpackage*`), `format` directives (`~A`, `~S`, `~W`, `~:A`, `~:S`), and `*print-pretty*`.
+- Comprehensive verification test suite (Sections A-R) covering standard CL macros (`defclass`, `define-condition`, `defgeneric`/`defmethod`, `deftype`, `defsetf`, `define-setf-expander`, `define-compiler-macro`, `define-symbol-macro`, `define-modify-macro`, `defmacro`), package macros (`defpackage`/`defpackage*`), `format` directives (`~A`, `~S`, `~W`, `~:A`, `~:S`), and `*print-pretty*`.
 - Thread-safety synchronization around `*resolution-table*` and `*package-case-modes*`.
 
 ### Fixed

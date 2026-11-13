@@ -1090,6 +1090,23 @@
       (when (find-package "MixedCaseIndicatorPkg")
         (delete-package "MixedCaseIndicatorPkg")))
 
+    ;; Package nickname resolution in find-package-case-insensitive
+    (when (find-package "NicknameTestPkg")
+      (delete-package "NicknameTestPkg"))
+    (unwind-protect
+         (progn
+           (eval* "(defpackage* \"NicknameTestPkg\" (:nicknames \"NickPkg\" \"np\") (:use :cl) (:case-mode :dialect) (:export #:exported-fn))" :package :my-app)
+           (assert (eq (symbol-package (read-from-string* "nickpkg:exported-fn" :package :my-app))
+                       (find-package "NicknameTestPkg")))
+           (assert (eq (symbol-package (read-from-string* "NICKPKG:exported-fn" :package :my-app))
+                       (find-package "NicknameTestPkg")))
+           (assert (eq (symbol-package (read-from-string* "np:exported-fn" :package :my-app))
+                       (find-package "NicknameTestPkg")))
+           (assert (eq (symbol-package (read-from-string* "NP:exported-fn" :package :my-app))
+                       (find-package "NicknameTestPkg"))))
+      (when (find-package "NicknameTestPkg")
+        (delete-package "NicknameTestPkg")))
+
     ;; *struct-aliases* dead package pruning on deleted packages
     (let ((temp-pkg (make-package (gensym "TEMP-STRUCT-PKG-") :use '(:cl :lisp-case))))
       (unwind-protect

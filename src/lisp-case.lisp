@@ -669,7 +669,10 @@
    Entries for deleted packages are pruned on table updates.")
 
 (defun prune-dead-package-struct-aliases (table)
-  "Remove entries from struct aliases TABLE where the package has been deleted."
+  "Remove entries from struct aliases TABLE where the package has been deleted.
+   Note: Relies on SBCL's behavior where (PACKAGE-NAME package) returns NIL
+   for deleted packages. Implementations porting this function should check
+   their respective deleted-package predicate or naming behavior."
   (let (dead-keys)
     (maphash (lambda (k v)
                (declare (ignore v))
