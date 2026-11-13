@@ -12,7 +12,7 @@ State: all pre-release blockers and pre-Quicklisp items are closed. What remains
 
 ## Release (0.3.0)
 
-- [ ] **Tag `0.3.0`** -- `git tag -a 0.3.0 -m "0.3.0: per-package case modes, Eclector reader, SBCL printer hook, defstruct* full option set"`.
+- [x] **Tag `0.3.0`** -- `git tag -a 0.3.0 -m "0.3.0: per-package case modes, Eclector reader, SBCL printer hook, defstruct* full option set"`.
 - [ ] **Push tag** -- `git push origin 0.3.0`.
 - [ ] **Create GitHub release** -- title `0.3.0`, body copied from `CHANGELOG.md` `## [0.3.0]` section, attach nothing (Quicklisp resolves from the tag).
 - [ ] **Submit to Quicklisp** -- open a PR or issue on `quicklisp/quicklisp-projects` adding `lisp-case` with the repo URL, tag `0.3.0`, and notes: SBCL-only, Eclector floor `0.13.0`, LLGPL license.
