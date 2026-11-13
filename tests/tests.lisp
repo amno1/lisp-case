@@ -914,7 +914,43 @@
     ;; install-simple-mode (the CL3 :invert trick on a temporary readtable)
     (let ((rt (copy-readtable nil)))
       (assert (eq (install-simple-mode rt) rt))
-      (assert (eq (readtable-case rt) :invert)))))
+      (assert (eq (readtable-case rt) :invert)))
+
+    ;; S. Speed-3 defstruct* compilation: zero compiler notes and zero warnings
+    ;; Covers standard struct, (:type vector) :named (:copier nil), (:conc-name nil),
+    ;; and custom keyword constructor under (declaim (optimize (speed 3) (safety 0))).
+    (when (find-package :speed3-struct-test)
+      (delete-package :speed3-struct-test))
+    (let ((notes nil)
+          (warnings nil))
+      (uiop:with-temporary-file (:pathname src :type "lisp")
+        (with-open-file (out src :direction :output :if-exists :supersede)
+          (write-line "(defpackage* :speed3-struct-test (:use :cl :lisp-case) (:case-mode :dialect))" out)
+          (write-line "(in-package* :speed3-struct-test)" out)
+          (write-line "(declaim (optimize (speed 3) (safety 0)))" out)
+          (write-line "(defstruct* s3-point (x 0 :type (signed-byte 32)) (y 0 :type (signed-byte 32)))" out)
+          (write-line "(defstruct* (s3-vec (:type vector) :named (:copier nil) (:constructor make-s3v)) (u 0 :type (signed-byte 32)) (v 0 :type (signed-byte 32)))" out)
+          (write-line "(defstruct* (s3-bare (:conc-name nil)) (bare-val 0 :type (signed-byte 32)))" out)
+          (write-line "(defun sum-s3 (p v b)" out)
+          (write-line "  (declare (type s3-point p) (type s3-bare b))" out)
+          (write-line "  (+ (s3-point-x p) (s3-point-y p) (the (signed-byte 32) (s3-vec-u v)) (bare-val b)))" out))
+        (let ((fasl nil))
+          (unwind-protect
+               (progn
+                 (handler-bind ((sb-ext:compiler-note
+                                  (lambda (c) (push c notes) (muffle-warning c)))
+                                (warning
+                                  (lambda (w) (push w warnings))))
+                   (setf fasl (compile-file* src :verbose nil)))
+                 (assert (null notes) () "Unexpected compiler notes: ~S" (nreverse notes))
+                 (assert (null warnings) () "Unexpected warnings: ~S" (nreverse warnings))
+                 (load* fasl)
+                 (assert (= (eval* "(sum-s3 (make-s3-point :x 10 :y 20) (make-s3v :u 3 :v 4) (make-s3-bare :bare-val 5))"
+                                   :package :speed3-struct-test)
+                            38)))
+            (uiop:delete-file-if-exists fasl)
+            (when (find-package :speed3-struct-test)
+              (delete-package :speed3-struct-test))))))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
