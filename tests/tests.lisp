@@ -950,7 +950,44 @@
                             38)))
             (uiop:delete-file-if-exists fasl)
             (when (find-package :speed3-struct-test)
-              (delete-package :speed3-struct-test))))))))
+              (delete-package :speed3-struct-test)))))
+
+    ;; T. Uppercase defstruct* slot-type propagation & CL-named slots under speed 3
+    (when (find-package :speed3-upper-test)
+      (delete-package :speed3-upper-test))
+    (let ((notes nil)
+          (warnings nil))
+      (uiop:with-temporary-file (:pathname src :type "lisp")
+        (with-open-file (out src :direction :output :if-exists :supersede)
+          (write-line "(defpackage* :speed3-upper-test (:use :cl :lisp-case) (:case-mode :dialect))" out)
+          (write-line "(in-package* :speed3-upper-test)" out)
+          (write-line "(declaim (optimize (speed 3) (safety 0)))" out)
+          (write-line "(defstruct* POINT (X 0 :type (signed-byte 32)))" out)
+          (write-line "(defstruct* (c) char case)" out)
+          (write-line "(defun bump-point (p delta)" out)
+          (write-line "  (declare (type POINT p) (type (signed-byte 32) delta))" out)
+          (write-line "  (setf (POINT-x p) (+ (POINT-x p) delta)))" out)
+          (write-line "(defun read-c (obj) (list (c-char obj) (c-case obj)))" out))
+        (let ((fasl nil))
+          (unwind-protect
+               (progn
+                 (handler-bind ((sb-ext:compiler-note
+                                  (lambda (c) (push c notes) (muffle-warning c)))
+                                (warning
+                                  (lambda (w) (push w warnings))))
+                   (setf fasl (compile-file* src :verbose nil)))
+                 (assert (null notes) () "Unexpected compiler notes: ~S" (nreverse notes))
+                 (assert (null warnings) () "Unexpected warnings: ~S" (nreverse warnings))
+                 (load* fasl)
+                 (assert (= (eval* "(let ((p (make-POINT :x 10))) (bump-point p 5) (POINT-x p))"
+                                   :package :speed3-upper-test)
+                            15))
+                 (assert (equal (eval* "(read-c (make-c :char #\\a :case :upper))"
+                                       :package :speed3-upper-test)
+                                '(#\a :|upper|))))
+            (uiop:delete-file-if-exists fasl)
+            (when (find-package :speed3-upper-test)
+              (delete-package :speed3-upper-test)))))))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
