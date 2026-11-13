@@ -308,9 +308,57 @@
     (assert (eq (read-from-string* "other-legacy:foo" :package :my-app)
                 'other-legacy::foo))
 
-    ;; Dialect package qualified -> its mode
+    ;; Dialect package qualified -> its mode (external symbol succeeds)
     (assert (eq (read-from-string* "my-app:foo" :package :legacy-pkg)
                 'my-app::|foo|))
+
+    ;; Explicit-package ANSI colon semantics on dialect packages:
+    ;; single-colon requires :external and never auto-interns or auto-exports;
+    ;; double-colon accesses internals and interns without exporting.
+    (when (find-package "colon-test-pkg") (delete-package "colon-test-pkg"))
+    (eval* "(defpackage* :colon-test-pkg
+              (:use :cl)
+              (:case-mode :dialect)
+              (:export #:ext-low #:ExtMixed))"
+           :package :my-app)
+    (export 'cl:car "colon-test-pkg")
+    (intern "int-low" "colon-test-pkg")
+    (intern "IntMixed" "colon-test-pkg")
+    ;; External lowercase & mixed-case succeed via single colon
+    (assert (eq (read-from-string* "colon-test-pkg:ext-low" :package :my-app)
+                (find-symbol "ext-low" "colon-test-pkg")))
+    (assert (eq (read-from-string* "colon-test-pkg:ExtMixed" :package :my-app)
+                (find-symbol "ExtMixed" "colon-test-pkg")))
+    ;; Re-exported legacy symbol succeeds via lowercase single colon
+    (assert (eq (read-from-string* "colon-test-pkg:car" :package :my-app) 'cl:car))
+    ;; Inherited-but-unexported legacy symbol signals on single colon, succeeds on double colon
+    (assert (eq (handler-case (read-from-string* "colon-test-pkg:cdr" :package :my-app)
+                  (error () :errored)
+                  (:no-error (&rest r) (declare (ignore r)) :ok))
+                :errored))
+    (assert (eq (read-from-string* "colon-test-pkg::cdr" :package :my-app) 'cl:cdr))
+    ;; Internal symbols (lowercase and mixed-case) signal on single colon
+    (dolist (tok '("colon-test-pkg:int-low" "colon-test-pkg:IntMixed"))
+      (assert (eq (handler-case (read-from-string* tok :package :my-app)
+                    (error () :errored)
+                    (:no-error (&rest r) (declare (ignore r)) :ok))
+                  :errored)))
+    ;; Missing symbols (lowercase and mixed-case) signal on single colon without interning
+    (dolist (pair '(("colon-test-pkg:typo-low" "typo-low")
+                    ("colon-test-pkg:TypoMixed" "TypoMixed")))
+      (assert (eq (handler-case (read-from-string* (first pair) :package :my-app)
+                    (error () :errored)
+                    (:no-error (&rest r) (declare (ignore r)) :ok))
+                  :errored))
+      (assert (null (find-symbol (second pair) "colon-test-pkg"))))
+    ;; Double colon interns new symbols as :internal without exporting them
+    (let ((new-low (read-from-string* "colon-test-pkg::new-int-low" :package :my-app))
+          (new-mix (read-from-string* "colon-test-pkg::NewIntMixed" :package :my-app)))
+      (assert (eq (nth-value 1 (find-symbol "new-int-low" "colon-test-pkg")) :internal))
+      (assert (eq (nth-value 1 (find-symbol "NewIntMixed" "colon-test-pkg")) :internal))
+      (assert (eq new-low (find-symbol "new-int-low" "colon-test-pkg")))
+      (assert (eq new-mix (find-symbol "NewIntMixed" "colon-test-pkg"))))
+    (delete-package "colon-test-pkg")
 
     ;; Mixed-mode form: legacy symbol, dialect symbol in the same form
     (let ((form (read-from-string* "(list cl:car foo)" :package :my-app)))

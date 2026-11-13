@@ -68,8 +68,12 @@ If we do all the case translation in the reader, the compiler only ever sees ord
 | `:test`              | `:TEST`              | `:TEST`                            |
 | `:foo`               | `:FOO`               | `:\|foo\|`*                        |
 | `alexandria:flatten` | `ALEXANDRIA:FLATTEN` | `ALEXANDRIA:FLATTEN`               |
+| `my-app:ext-fn`      | `my-app::\|ext-fn\|` | `my-app::\|ext-fn\|`**             |
+| `my-app::int-fn`     | `my-app::\|int-fn\|` | `my-app::\|int-fn\|`**             |
 
 *\*Keywords in dialect mode: if `:|foo|` already exists it is returned; else if `:FOO` already exists it is returned; else `:|foo|` is interned. The exact-case preference keeps keyword identity stable once a dialect keyword is introduced, while the uppercase fallback preserves interoperability with pre-existing standard and Quicklisp keywords.*
+
+*\*\*Explicit package prefixes (`pkg:sym` and `pkg::sym`) enforce standard ANSI colon semantics in both `:legacy` and `:dialect` modes: single-colon `pkg:sym` requires an `:external` symbol (signaling an error on internal, unexported inherited, or missing symbols without interning or exporting anything), while double-colon `pkg::sym` accesses internal/inherited symbols and interns new symbols as `:internal`.*
 
 Standard Common Lisp names, lambda-list keywords (`&key`, `&optional`, `&rest`, etc.), and standard `LOOP` macro keywords resolve through a static lookup table, meaning we can type `car`, `defun`, `&key`, and `loop for x in xs collect x` in lowercase and they just work. Loop keywords are interned in a dedicated `LISP-CASE.LOOP-KEYWORDS` package (or resolved from `COMMON-LISP` if already standard CL symbols like `do`, `when`, `unless`, `if`) to avoid polluting the `COMMON-LISP` package. User names intern exactly as we write them. An explicitly escaped token (`|...|` or `\`) bypasses the resolver entirely and interns exactly. Dialect macros like `defpackage*` and `in-package*` resolve seamlessly through the resolver's inherited-symbol fallback when `(:use :lisp-case)` is present.
 

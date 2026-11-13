@@ -224,22 +224,28 @@
       ;; All-lowercase / no uppercase:
       ((notany #'upper-case-p symbol-name)
        (cond
-         ;; Explicit package: find-symbol only.  Case-preserved intern if absent.
+         ;; Explicit package: standard ANSI colon semantics (single-colon requires :external;
+         ;; double-colon accesses internals or interns as :internal without exporting).
          (explicit-p
           (multiple-value-bind (s status) (find-symbol symbol-name package)
-            (if status
-                s
-                (multiple-value-bind (up-s up-status) (find-symbol (string-upcase symbol-name) package)
-                  (if (and up-status (member up-status '(:inherited :internal :external))
-                           (eq (package-case-mode (symbol-package up-s)) :legacy))
-                      up-s
-                      (let ((dialect-p (eq (package-case-mode package) :dialect)))
-                        (if (or internp dialect-p)
-                            (let ((sym (intern symbol-name package)))
-                              (when dialect-p
-                                (export sym package))
-                              sym)
-                            (error "Symbol ~A not found in ~A" symbol-name package))))))))
+            (cond
+              ((eq status :external) s)
+              (status
+               (if internp
+                   s
+                   (error "Symbol ~S is not external in ~A" s package)))
+              (t
+               (multiple-value-bind (up-s up-status) (find-symbol (string-upcase symbol-name) package)
+                 (cond
+                   ((and up-status
+                         (eq (package-case-mode (symbol-package up-s)) :legacy))
+                    (if (or internp (eq up-status :external))
+                        up-s
+                        (error "Symbol ~S is not external in ~A" up-s package)))
+                   (internp
+                    (intern symbol-name package))
+                   (t
+                    (error "Symbol ~A not found in ~A" symbol-name package))))))))
          ;; Current package: find-symbol first, then table, then legacy uppercase fallback, then intern.
          (t
           (multiple-value-bind (s status) (find-symbol symbol-name package)
@@ -256,12 +262,14 @@
                             (if internp
                                 (intern symbol-name package)
                                 (error "Symbol ~A not found in ~A" symbol-name package)))))))))))
-      ;; Mixed or uppercase: intern exactly if internp.
+      ;; Mixed or uppercase: intern exactly if internp; otherwise require :external.
       (t (if internp
              (intern symbol-name package)
              (multiple-value-bind (s status) (find-symbol symbol-name package)
-               (declare (ignore status))
-               (if s s (error "Symbol ~A not found in ~A" symbol-name package))))))))
+               (cond
+                 ((eq status :external) s)
+                 (status (error "Symbol ~S is not external in ~A" s package))
+                 (t (error "Symbol ~A not found in ~A" symbol-name package)))))))))
 
 ;;; =============================================================
 ;;; 6. INTERPRET-SYMBOL: the resolver method
