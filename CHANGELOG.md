@@ -23,6 +23,11 @@ All notable changes to `lisp-case` are documented in this file.
 - Dropped the `:dialect` package nickname on `:lisp-case` to avoid user package-name collisions.
 - `defstruct*` redefinition now warns and unbinds stale distinct dialect aliases when slots or prefixes change.
 - Added `bench/` directory with `reader-cost.lisp` (measuring reader overhead vs plain Eclector) and `defstruct-bench.lisp` (measuring slot access, writes, and constructors against stock `cl:defstruct` under `speed 3`), executable standalone and via `make bench`.
+- Pinned Eclector floor version (`:version "eclector" "0.13.0"`) and added `:homepage` and `:bug-tracker` system metadata in `lisp-case.asd`.
+- Added `:eof-error-p` and `:eof-value` keywords to `read-from-string*` and documented nil-on-empty default behavior.
+- Extended `read-dialect-file-forms` to recognize and process `defpackage*` and `in-package*` within compile-time `eval-when` forms.
+- Replaced non-standard `(:documentation ...)` clause in `defpackage` with standard `(setf (documentation ...))` for `lisp-case.loop-keywords`.
+- Hardened `repl` reader error handling with `clear-input` recovery.
 - Added `check-printer-internals` guard on `sb-impl::output-symbol`, GitHub Actions CI workflow (`.github/workflows/ci.yml`), `TODO.md`, and expanded tests in Sections D, F, G, J, R, S, and T.
 
 ### Tried and left out

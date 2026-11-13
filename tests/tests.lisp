@@ -975,6 +975,52 @@
                     (:no-error (&rest r) (declare (ignore r)) :ok))
                   :errored))
       (assert (search "NON-EXISTENT-PKG-XYZ-999" missing-err :test #'char-equal)))
+    ;; read-from-string* nil-on-empty, :eof-value, and :eof-error-p
+    (assert (null (read-from-string* "")))
+    (assert (null (read-from-string* "   ")))
+    (assert (eq (read-from-string* "" :eof-value :my-eof) :my-eof))
+    (assert (eq (handler-case (read-from-string* "" :eof-error-p t)
+                  (end-of-file () :eof)
+                  (error () :other))
+                :eof))
+
+    ;; Package that does not :use :cl gets user symbol for car, not cl:car
+    (when (find-package :no-cl-use-pkg) (delete-package :no-cl-use-pkg))
+    (unwind-protect
+         (progn
+           (eval* "(defpackage* :no-cl-use-pkg (:use :lisp-case) (:case-mode :dialect))" :package :my-app)
+           (let ((sym (read-from-string* "car" :package :no-cl-use-pkg)))
+             (assert (eq (symbol-package sym) (find-package :no-cl-use-pkg)))
+             (assert (string= (symbol-name sym) "car"))
+             (assert (not (eq sym 'cl:car)))))
+      (when (find-package :no-cl-use-pkg) (delete-package :no-cl-use-pkg)))
+
+    ;; eval-when (:compile-toplevel) containing defpackage* and in-package*
+    (when (find-package :eval-when-pkg-test) (delete-package :eval-when-pkg-test))
+    (unwind-protect
+         (let ((*package* *package*))
+           (with-input-from-string (s "
+(eval-when (:compile-toplevel)
+  (defpackage* :eval-when-pkg-test (:use :cl :lisp-case) (:case-mode :dialect))
+  (in-package* :eval-when-pkg-test))
+(defun my-fn (x) x)
+")
+             (let ((forms (lisp-case::read-dialect-file-forms s)))
+               (assert (find-package :eval-when-pkg-test))
+               (assert (eq (package-case-mode :eval-when-pkg-test) :dialect))
+               (let ((fn-form (car (last forms))))
+                 (assert (eq (second fn-form) (find-symbol "my-fn" :eval-when-pkg-test)))))))
+      (when (find-package :eval-when-pkg-test) (delete-package :eval-when-pkg-test)))
+
+    ;; repl stream/reader error recovery
+    (with-input-from-string (in "(+ 1 2) invalid) (+ 3 4)")
+      (let ((out (make-string-output-stream)))
+        (lisp-case:repl :in in :out out :install-printer nil)
+        (let ((output (get-output-stream-string out)))
+          (assert (search "Reader error" output))
+          (assert (search "3" output))
+          (assert (search "7" output)))))
+
     ;; with-standard-io-syntax binds *package* to CL-USER (:legacy), while explicit :package uses dialect mode
     (with-standard-io-syntax
       (assert (eq (read-from-string* "foo") 'cl-user::foo))

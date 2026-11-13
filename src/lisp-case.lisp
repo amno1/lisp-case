@@ -26,8 +26,10 @@
            #:install-simple-mode))
 
 (defpackage :lisp-case.loop-keywords
-  (:use)
-  (:documentation "Dedicated home package for standard LOOP keywords to avoid COMMON-LISP pollution."))
+  (:use))
+
+(setf (documentation (find-package :lisp-case.loop-keywords) t)
+      "Dedicated home package for standard LOOP keywords to avoid COMMON-LISP pollution.")
 
 (in-package :lisp-case)
 
@@ -373,15 +375,22 @@
 ;;; 8. Entry points
 ;;; =============================================================
 
-(defun read-from-string* (string &key (package *package*) (start 0) end (allow-trailing t))
+(defun read-from-string* (string &key (package *package*) (start 0) end (allow-trailing t)
+                                      (eof-error-p nil) (eof-value nil))
   "Read a form from STRING using Eclector with dialect semantics.
    If ALLOW-TRAILING is NIL, signals an error if non-whitespace content
-   remains after the first form. Returns (values form position)."
+   remains after the first form.
+   If EOF-ERROR-P is true, signals END-OF-FILE on empty input; otherwise
+   returns EOF-VALUE (defaults to NIL, diverging from CL:READ-FROM-STRING which
+   defaults eof-error-p to T).
+   Note: Does not support a :PRESERVE-WHITESPACE argument; callers needing
+   whitespace preservation should invoke ECLECTOR.READER:READ-FROM-STRING directly.
+   Returns (values form position)."
   (with-dialect-reader
     (let ((*package* (find-package package)))
       (let (pos)
         (let ((form (with-input-from-string (s string :start start :end end :index pos)
-                      (let ((res (eclector.reader:read s nil nil)))
+                      (let ((res (eclector.reader:read s eof-error-p eof-value)))
                         (unless allow-trailing
                           (let ((eof (list :eof)))
                             (let ((extra (eclector.reader:read s nil eof)))
@@ -398,42 +407,53 @@
 
 (defun read-dialect-file-forms (stream)
   "Read forms from STREAM under dialect reader, keeping *package* synchronized
-   when top-level DEFPACKAGE / DEFPACKAGE* / IN-PACKAGE forms are read.
+   when top-level DEFPACKAGE / DEFPACKAGE* / IN-PACKAGE forms are read (including
+   when wrapped in EVAL-WHEN (:COMPILE-TOPLEVEL ...)).
    Bodies of (EVAL-WHEN (:COMPILE-TOPLEVEL ...) ...) are evaluated here, at read
    time, so later forms read correctly; COMPILE-FILE* then compiles the same
    forms, so such bodies run at least twice (at read time and compile time, plus
    load/execution time if :LOAD-TOPLEVEL or :EXECUTE are specified).
-   Keep them idempotent.  :EXECUTE / EVAL situations are not evaluated here."
+   For example, (eval-when (:compile-toplevel) (defvar *x* (expensive-init)))
+   runs expensive-init at read time and compile time. Keep them idempotent.
+   :EXECUTE / EVAL situations are not evaluated here."
   (let ((eof (list :eof))
         (forms nil))
-    (with-dialect-reader
-      (loop for form = (eclector.reader:read stream nil eof)
-            until (eq form eof)
-            do (push form forms)
-               (when (consp form)
-                 (let ((op (first form)))
+    (labels ((handle-toplevel-form (f)
+               (when (consp f)
+                 (let ((op (first f)))
                    (when (symbolp op)
                      (cond
                        ((member (symbol-name op) '("DEFPACKAGE" "DEFPACKAGE*") :test #'string-equal)
-                        (eval form))
-                       ((member (symbol-name op) '("EVAL-WHEN") :test #'string-equal)
-                        (let ((situations (second form)))
-                          ;; Only compile-time situations affect later reads;
-                          ;; :execute/eval bodies run when the file is loaded.
-                          (when (or (member :compile-toplevel situations)
-                                    (member 'compile situations))
-                            (dolist (body-form (cddr form))
-                              (eval body-form)))))
+                        (eval f))
                        ((member (symbol-name op) '("IN-PACKAGE" "IN-PACKAGE*") :test #'string-equal)
-                        (unless (and (consp (cdr form)) (null (cddr form)))
+                        (unless (and (consp (cdr f)) (null (cddr f)))
                           (error "Invalid ~A form ~S: expected exactly one package designator argument"
-                                 (symbol-name op) form))
-                        (let* ((pkg-desig (second form))
+                                 (symbol-name op) f))
+                        (let* ((pkg-desig (second f))
                                (pkg (and (or (symbolp pkg-desig) (stringp pkg-desig) (characterp pkg-desig))
                                          (find-package-case-insensitive pkg-desig))))
                           (if pkg
                               (setf *package* pkg)
-                              (error "Package ~S not found during reading" pkg-desig))))))))))
+                              (error "Package ~S not found during reading" pkg-desig))))
+                       ((member (symbol-name op) '("EVAL-WHEN") :test #'string-equal)
+                        (let ((situations (second f)))
+                          ;; Only compile-time situations affect later reads;
+                          ;; :execute/eval bodies run when the file is loaded.
+                          (when (or (member :compile-toplevel situations)
+                                    (member 'compile situations))
+                            (dolist (body-form (cddr f))
+                              (eval body-form)
+                              (when (consp body-form)
+                                (let ((b-op (first body-form)))
+                                  (when (and (symbolp b-op)
+                                             (member (symbol-name b-op) '("IN-PACKAGE" "IN-PACKAGE*")
+                                                     :test #'string-equal))
+                                    (handle-toplevel-form body-form))))))))))))))
+      (with-dialect-reader
+        (loop for form = (eclector.reader:read stream nil eof)
+              until (eq form eof)
+              do (push form forms)
+                 (handle-toplevel-form form))))
     (nreverse forms)))
 
 (defun compile-file* (pathname &rest args)
@@ -852,6 +872,8 @@
                      (error (e)
                        (format out "~&Reader error: ~A~%" e)
                        (force-output out)
+                       (when (listen in)
+                         (clear-input in))
                        (values nil nil)))
                  (when read-ok
                    (when (eq form eof)

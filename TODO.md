@@ -12,12 +12,21 @@
 - [x] Document keyword load-order dependency in `readme.md` table footnote.
 - [x] Link `TODO.md` from `readme.md` `## Status` section.
 - [x] Add `defpackage*` string-name vs keyword-name tests in both `:dialect` and `:legacy` modes.
-- [x] Document `compile-file*`'s `eval-when` `:compile-toplevel` evaluation ("at least twice") in `readme.md` and `read-dialect-file-forms` docstring.
+- [x] Document `compile-file*`'s `eval-when` `:compile-toplevel` evaluation ("at least twice") with concrete examples in `readme.md` and `read-dialect-file-forms` docstring.
 - [x] Drop `:dialect` package nickname from `:lisp-case` to avoid shadowing/name conflicts.
 - [x] Case-insensitive package resolution (`find-package-case-insensitive`) for `canonical-package-indicator`, `package-mode-for-indicator`, `indicator-package`, `package-case-mode`, `(setf package-case-mode)`, `in-package*`, and `read-dialect-file-forms`.
 - [x] Self-contained `compile-file*` intermediate file emission under a fresh empty package (`:use nil`).
 - [x] Automatic pruning of dead package entries in `*struct-aliases*` on table updates.
 - [x] Add tests for `(in-package "CL-USER")` vs `(in-package :cl-user)` vs `(in-package 'cl-user)` with execution order independence and mixed-case package indicator resolution.
+- [x] Accurate resolution table documentation in `readme.md` distinguishing static table seeds (lambda-list, loop keywords, `def*`) from inherited-legacy resolution for CL symbols.
+- [x] Add `:homepage` and `:bug-tracker` system metadata to `lisp-case.asd`.
+- [x] Pin Eclector floor version (`:version "eclector" "0.13.0"`) in `lisp-case.asd`.
+- [x] Replace non-standard `(:documentation ...)` in `defpackage` with standard `(setf (documentation ...))` for `:lisp-case.loop-keywords`.
+- [x] Document `read-from-string*` nil-on-empty behavior, add `:eof-error-p` / `:eof-value` keyword support, and document `:preserve-whitespace` omission.
+- [x] Extend `read-dialect-file-forms` to recognize `defpackage*` and `in-package*` inside `(eval-when (:compile-toplevel) ...)`.
+- [x] Audit and test `repl` stream error and reader error recovery (`clear-input`).
+- [x] Add non-x86 memory-model note for RCU table publishing to "Porting notes" in `readme.md`.
+- [x] Verified full test suite A-T on clean SBCL 2.6.9.
 
 ## `defstruct*` for speed-critical code
 
