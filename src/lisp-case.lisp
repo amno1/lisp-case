@@ -577,6 +577,31 @@
                     (t (list slot (second default-entry))))))
               slots)))
 
+(defun %alias-struct (package struct-name conc-prefix effective-slots
+                      default-ctor-p default-pred-p default-copier-p)
+  "Create dialect aliases for STRUCT-NAME's slot accessors and default
+   constructor, predicate, and copier in PACKAGE."
+  (let ((sn (symbol-name struct-name)))
+    (dolist (slot (struct-all-slot-names struct-name effective-slots))
+      (let ((ss (string-downcase (string slot))))
+        (alias-generated package
+                         (format nil "~a~a" conc-prefix ss)
+                         (format nil "~a~a" conc-prefix (string slot)))))
+    (when default-ctor-p
+      (alias-constructor package
+                           (format nil "make-~a" sn)
+                           (format nil "MAKE-~a" sn)
+                           effective-slots
+                           struct-name))
+    (when default-pred-p
+      (alias-generated package
+                         (format nil "~a-p" sn)
+                         (format nil "~a-P" sn)))
+    (when default-copier-p
+      (alias-generated package
+                         (format nil "copy-~a" sn)
+                         (format nil "COPY-~a" sn)))))
+
 (defmacro defstruct* (name-or-options &rest slots)
   "Call CL:DEFSTRUCT, then alias its generated helpers under dialect names.
    Supports standard defstruct options including (:conc-name ...), (:constructor ...),
@@ -650,25 +675,8 @@
                                          collect matched collect v))))))
                    custom-kw-ctors)
          (eval-when (:compile-toplevel :load-toplevel :execute)
-           (dolist (slot (struct-all-slot-names ',struct-name ',effective-slots))
-             (let ((ss (string-downcase (string slot))))
-               (alias-generated ',pkg
-                                (format nil "~a~a" ,conc-prefix ss)
-                                (format nil "~a~a" ,conc-prefix (string slot)))))
-           ,@(when default-ctor-p
-               `((alias-constructor ',pkg
-                                    ,(format nil "make-~a" sn)
-                                    ,(format nil "MAKE-~a" sn)
-                                    ',effective-slots
-                                    ',struct-name)))
-           ,@(when default-pred-p
-               `((alias-generated ',pkg
-                                  ,(format nil "~a-p" sn)
-                                  ,(format nil "~a-P" sn))))
-           ,@(when default-copier-p
-               `((alias-generated ',pkg
-                                  ,(format nil "copy-~a" sn)
-                                  ,(format nil "COPY-~a" sn)))))))))
+           (%alias-struct ',pkg ',struct-name ,conc-prefix ',effective-slots
+                          ,default-ctor-p ,default-pred-p ,default-copier-p))))))
 
 ;; Route lowercase "defstruct", "defstruct*", "defpackage*", and "in-package*" through the resolution table.
 (register-resolution "defstruct" 'lisp-case:defstruct*)
