@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sbcl: [ "2.4.11", "2.5.11", "2.6.9" ]
+    env:
+      LISP: sbcl-bin/${{ matrix.sbcl }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Common Lisp environment
+        uses: 40ants/setup-lisp@v4
+
+      - name: Expose SBCL binary and Quicklisp init for make test
+        shell: bash -eo pipefail
+        run: |
+          SBCL_BIN="$(ros -L sbcl-bin/${{ matrix.sbcl }} run -- --non-interactive --eval '(write-string (namestring sb-ext:*runtime-pathname*))' --quit)"
+          dirname "$SBCL_BIN" >> "$GITHUB_PATH"
+          cat << 'EOF' >> "$HOME/.sbclrc"
+          #-quicklisp
+          (let ((ql-init (merge-pathnames ".roswell/lisp/quicklisp/setup.lisp"
+                                          (user-homedir-pathname))))
+            (when (probe-file ql-init)
+              (load ql-init)))
+          EOF
+
+      - name: Run lisp-case test suite
+        shell: bash -eo pipefail
+        run: make test

@@ -14,6 +14,12 @@ All notable changes to `lisp-case` are documented in this file.
 - `defstruct*` aliasing moved into `%alias-struct` (compiled under `lisp-case`'s policy, calling `struct-all-slot-names` once per struct) so user files compiled with `(optimize (speed 3) (safety 0))` emit zero compiler notes from macro-generated aliasing code.
 - `alias-generated` now installs compiler macros for dialect accessors and `(setf ...)` at compile time (even before `fboundp`), allowing SBCL to inline slot access, propagate slot types, and avoid undefined-function style warnings for uppercase structs and CL-named slots in the same file.
 - `alias-constructor` and custom 1-arg `(:constructor name)` forms now install `%constructor-compiler-macro` to remap constant keyword arguments at compile time, bypassing the `&rest` / `apply` wrapper.
+- Changed license from `GPL-3.0-or-later` to `LLGPL` and added `LICENSE`.
+- Enforced ANSI single-colon external-only semantics in `resolve-dialect-symbol` (`pkg:sym` requires `:external` and never auto-interns/auto-exports; `pkg::sym` interns as `:internal`), consistent with the escaped path.
+- Fixed keyword reading in `:legacy` packages so unescaped keywords always upcase (matching the README semantics table) instead of returning pre-existing lowercase dialect keywords.
+- Dropped the `:dialect` package nickname on `:lisp-case` to avoid user package-name collisions.
+- `defstruct*` redefinition now warns and unbinds stale distinct dialect aliases when slots or prefixes change.
+- Added `check-printer-internals` guard on `sb-impl::output-symbol`, GitHub Actions CI workflow (`.github/workflows/ci.yml`), `TODO.md`, and expanded tests in Sections D, F, G, J, R, S, and T.
 
 ### Tried and left out
 - Table-first lookup (register `COMMON-LISP` externals and consult the table before `find-symbol`): changes how `car` resolves in shadowing packages and in packages that do not `:use :cl`, and a plain reorder of the lookups lets an inherited legacy symbol beat a registered override (`defstruct` -> `defstruct*`).

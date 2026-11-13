@@ -1,0 +1,38 @@
+# lisp-case — TODO
+
+## Blockers (Publish)
+
+- [x] Switch license from `GPL-3.0-or-later` to `LLGPL` in `lisp-case.asd`, `readme.md`, and add `LICENSE`.
+- [x] Enforce ANSI single-colon external-only semantics in `resolve-dialect-symbol` (`pkg:sym` errors on internal/unexported/missing without interning/exporting; `pkg::sym` interns as `:internal`), document in `readme.md`, and add tests in `tests/tests.lisp`.
+
+## Pre-Quicklisp
+
+- [x] Add GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `make test` (`asdf:test-system :lisp-case`) across SBCL `2.4.11`, `2.5.11`, and `2.6.9`.
+- [x] State tested SBCL version (`2.6.9`) in `readme.md` and guard `sb-impl::output-symbol` cleanly via `check-printer-internals` (signaling a clear error naming `(lisp-implementation-version)`).
+- [x] Document keyword load-order dependency in `readme.md` table footnote.
+- [x] Link `TODO.md` from `readme.md` `## Status` section.
+- [x] Add `defpackage*` string-name vs keyword-name tests in both `:dialect` and `:legacy` modes.
+- [x] Document `compile-file*`'s double `eval-when` `:compile-toplevel` evaluation (once at read time in `read-dialect-file-forms`, once at compile time in `cl:compile-file`) in `readme.md`.
+- [x] Drop `:dialect` package nickname from `:lisp-case` to avoid shadowing/name conflicts.
+- [x] Add tests for `(in-package "CL-USER")` vs `(in-package :cl-user)` vs `(in-package 'cl-user)` in both legacy and dialect modes.
+
+## `defstruct*` for speed-critical code
+
+Goal: callers (such as `el-fmt` and `gage4`) can compile `defstruct*` forms under `(declaim (optimize (speed 3) (safety 0)))` with zero compiler notes and accessors matching `cl:defstruct` performance.
+
+- [x] Move `defstruct*` aliasing into compiled helper `%alias-struct` so user files emit zero compiler notes under `(speed 3) (safety 0)`.
+- [x] Install `%forward-compiler-macro` at compile time in `alias-generated` so uppercase struct accessors and setters inline and propagate slot types (verified against `cl:defstruct` over `1e8` iterations: ~0.028s / 0 bytes consed, matching `cl:defstruct`).
+- [x] Remap constant constructor keywords at compile time via `%constructor-compiler-macro`, keeping runtime `&rest` fallback only for dynamic/indirect calls.
+- [x] Call `struct-all-slot-names` (`find-defstruct-description`) once per struct in `%alias-struct`.
+- [x] Document concurrent-redefinition limitations and warn + remove stale distinct dialect aliases on `defstruct*` redefinition when slots or prefixes change.
+- [x] Verify CL-named slots (`(defstruct* (c) char case)`) compile with zero compiler notes and zero warnings under `speed 3`.
+- [x] Add `speed 3` `compile-file*` tests for `:type vector`, `:named`, `:copier nil`, `:conc-name nil`, `:print-object`, and `:print-function` (Sections S & T).
+- [ ] Re-verify against `el-fmt`'s `notes.py` (external repository).
+
+## Post-release / nice-to-have
+
+- [ ] Add a `bench/` directory with `reader-cost.lisp` and a `defstruct*` accessor benchmark script.
+- [ ] CCL port (`ccl::write-pname` / `ccl::write-symbol`, `ccl:package-local-nicknames`) with `:if-feature` dispatch in `lisp-case.asd`.
+- [ ] Quicklisp submission once CI is green on a tagged release.
+- [ ] Evaluate whether `install-simple-mode` (`:invert`) should stay in `lisp-case` or move to a separate utility.
+- [ ] Optional ELS tool-paper writeup (lexically scoped case policy, escape-preserving resolution, printer hook, CLHS macro synthesis audit, portable ANSI FASLs, benchmarks).

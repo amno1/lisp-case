@@ -47,6 +47,8 @@ For users who prefer to patch SBCL's top-level REPL directly rather than running
 
 Like standard ANSI `CL:LOAD`, `load*` dynamically binds `*package*` and `*readtable*` around file evaluation, so `in-package` forms within a loaded file take effect while evaluating that file without leaking into the caller's ambient session.
 
+Note on `compile-file*` and `eval-when`: because `compile-file*` first reads the source file with `read-dialect-file-forms` (evaluating top-level `defpackage`/`defpackage*` forms and `(eval-when (:compile-toplevel ...) ...)` bodies at read time so subsequent tokens read in the right package), and then passes the expanded forms to `cl:compile-file`, `:compile-toplevel` `eval-when` bodies run **twice** (once at read time, once at compile time) and should be kept idempotent. `:execute` / `eval` situations are not run at read time.
+
 ## How it works
 
 The trick is in the reader. The Lisp compiler processes the form after reader has finished with it. It is really an AST processor that resolves symbols by symbol identity. It doesn't care how a symbol was spelled in the source text which is what we are trying to exploit here.
@@ -71,7 +73,7 @@ If we do all the case translation in the reader, the compiler only ever sees ord
 | `my-app:ext-fn`      | `my-app::\|ext-fn\|` | `my-app::\|ext-fn\|`**             |
 | `my-app::int-fn`     | `my-app::\|int-fn\|` | `my-app::\|int-fn\|`**             |
 
-*\*Keywords in dialect mode: if `:|foo|` already exists it is returned; else if `:FOO` already exists it is returned; else `:|foo|` is interned. The exact-case preference keeps keyword identity stable once a dialect keyword is introduced, while the uppercase fallback preserves interoperability with pre-existing standard and Quicklisp keywords.*
+*\*Keywords in dialect mode: if `:|foo|` already exists it is returned; else if `:FOO` already exists it is returned; else `:|foo|` is interned. The exact-case preference keeps keyword identity stable once a dialect keyword is introduced, while the uppercase fallback preserves interoperability with pre-existing standard and Quicklisp keywords. **Load-order note:** the `:FOO` fallback applies only if `:FOO` already exists in `KEYWORD` when `:foo` is first read (in practice, when the legacy library defining the macro or API has already been loaded); if dialect code reads `:foo` before that library loads, `:|foo|` is interned and cached for subsequent reads.*
 
 *\*\*Explicit package prefixes (`pkg:sym` and `pkg::sym`) enforce standard ANSI colon semantics in both `:legacy` and `:dialect` modes: single-colon `pkg:sym` requires an `:external` symbol (signaling an error on internal, unexported inherited, or missing symbols without interning or exporting anything), while double-colon `pkg::sym` accesses internal/inherited symbols and interns new symbols as `:internal`.*
 
@@ -143,7 +145,7 @@ Because `defstruct` is the only standard macro that synthesizes new symbols via 
 
 ## Status
 
-This is a working prototype.
+This is a working prototype; see [TODO.md](TODO.md) for the release checklist, open post-release items (standalone `bench/` scripts, external `el-fmt` audit, non-SBCL ports, Quicklisp submission), and `defstruct*` optimization notes.
 
 * [x] Per-package case modes
 * [x] Eclector-based reader with escape preservation
@@ -169,7 +171,7 @@ The question of case sensitivity in Common Lisp has surfaced repeatedly over the
 
 ## Requirements
 
-* **SBCL 2.6.x (tested).** `lisp-case` is currently **SBCL-only**. Other implementations are welcome as ports — see **Porting notes** below.
+* **SBCL 2.6.9 (tested locally; CI configured for 2.4.11 / 2.5.11 / 2.6.9).** `lisp-case` is currently **SBCL-only**. If `sb-impl::output-symbol` is missing in an incompatible SBCL build, `install-printer-patch` and `uninstall-printer-patch` signal an error naming the running SBCL version rather than failing silently. Other implementations are welcome as ports — see **Porting notes** below.
 * **[Eclector](https://github.com/s-expressionists/Eclector)** (via Quicklisp) — required for custom reader token interpretation.
 
 ## Porting notes
