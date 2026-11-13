@@ -503,18 +503,40 @@
      (error "Invalid defstruct* name-or-options ~S. Expected a symbol or (name &rest options) where supported options are: ~{~S~^, ~}."
             name-or-options *supported-defstruct-options*))))
 
+(defun %forward-compiler-macro (dialect-fn generated-fn)
+  "Return a compiler-macro function that rewrites calls to DIALECT-FN
+   (both direct calls and FUNCALL #'DIALECT-FN) into calls to GENERATED-FN."
+  (lambda (form env)
+    (declare (ignore env))
+    (if (and (consp form) (eq (first form) 'funcall))
+        (if (and (consp (second form))
+                 (eq (first (second form)) 'function)
+                 (equal (second (second form)) dialect-fn))
+            `(funcall #',generated-fn ,@(cddr form))
+            form)
+        (cons generated-fn (rest form)))))
+
 (defun alias-generated (package dialect-name generated-name)
   "If GENERATED-NAME is fbound in PACKAGE and DIALECT-NAME is not,
-   make DIALECT-NAME a function alias (and setf alias if applicable).
+   make DIALECT-NAME a function alias (and setf alias if applicable),
+   and forward compiler-macros so SBCL inlines slot access and
+   propagates slot types.
    Does not intern DIALECT-NAME unless GENERATED-NAME exists and is fbound."
   (let ((g (find-symbol generated-name package)))
     (when (and g (fboundp g))
       (let ((d (intern dialect-name package)))
         (unless (fboundp d)
           (setf (fdefinition d) (fdefinition g)))
+        (unless (or (eq d g) (compiler-macro-function d))
+          (setf (compiler-macro-function d) (%forward-compiler-macro d g)))
         (when (and (fboundp `(setf ,g))
                    (not (fboundp `(setf ,d))))
-          (setf (fdefinition `(setf ,d)) (fdefinition `(setf ,g))))))))
+          (let ((sd `(setf ,d))
+                (sg `(setf ,g)))
+            (setf (fdefinition sd) (fdefinition sg))
+            (unless (or (eq d g) (compiler-macro-function sd))
+              (setf (compiler-macro-function sd)
+                    (%forward-compiler-macro sd sg)))))))))
 
 (defun struct-all-slot-names (struct-name fallback-slots)
   "Return a list of all slot name symbols (inherited and direct) for STRUCT-NAME,
