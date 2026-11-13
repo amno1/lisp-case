@@ -547,38 +547,70 @@
         (mapcar #'sb-kernel:dsd-name (sb-kernel:dd-slots dd))
         (mapcar (lambda (s) (if (consp s) (first s) s)) fallback-slots))))
 
+(defun %constructor-compiler-macro (raw-ctor slot-keywords)
+  "Return a compiler-macro function that remaps constant keyword arguments
+   at compile time to match SLOT-KEYWORDS and rewrites calls to RAW-CTOR."
+  (lambda (form env)
+    (declare (ignore env))
+    (if (and (consp form) (eq (first form) 'funcall))
+        form
+        (let ((args (rest form)))
+          (if (oddp (length args))
+              form
+              (let ((remapped nil)
+                    (all-const t))
+                (loop for (k v) on args by #'cddr
+                      do (if (keywordp k)
+                             (let ((matched (or (find (symbol-name k) slot-keywords
+                                                      :key #'symbol-name
+                                                      :test #'string-equal)
+                                                k)))
+                               (push matched remapped)
+                               (push v remapped))
+                             (progn
+                               (setf all-const nil)
+                               (return))))
+                (if all-const
+                    (cons raw-ctor (nreverse remapped))
+                    form)))))))
+
 (defun alias-constructor (package dialect-name generated-name slot-names &optional struct-name)
   "Create DIALECT-NAME constructor alias to GENERATED-NAME, remapping keyword
-   arguments to match slot keywords case-insensitively. Does not intern
-   DIALECT-NAME unless GENERATED-NAME exists and is fbound.
+   arguments to match slot keywords case-insensitively. Installs a compiler macro
+   when GENERATED-NAME exists so constant keyword calls bypass &rest remapping.
+   Does not intern DIALECT-NAME unless GENERATED-NAME exists.
    Note: Captures GENERATED-NAME's fdefinition at alias time; re-evaluating
    DEFSTRUCT* re-links the wrapper, whereas manually redefining the raw
    GENERATED-NAME symbol alone does not."
   (let ((g (if (symbolp generated-name)
                generated-name
                (find-symbol generated-name package))))
-    (when (and g (fboundp g))
+    (when g
       (let* ((d (if (symbolp dialect-name)
                     dialect-name
                     (intern dialect-name package)))
-             (fn (fdefinition g))
              (all-slots (if struct-name
                             (struct-all-slot-names struct-name slot-names)
                             (mapcar (lambda (s) (if (consp s) (first s) s)) slot-names)))
              (slot-keywords (mapcar (lambda (s)
                                       (intern (symbol-name s) :keyword))
                                     all-slots)))
-        (setf (fdefinition d)
-              (lambda (&rest args)
-                (let ((remapped
-                        (loop for (k v) on args by #'cddr
-                              for matched = (or (and (symbolp k)
-                                                     (find (symbol-name k) slot-keywords
-                                                           :key #'symbol-name
-                                                           :test #'string-equal))
-                                                k)
-                              collect matched collect v)))
-                  (apply fn remapped))))))))
+        (unless (or (eq d g) (compiler-macro-function d))
+          (setf (compiler-macro-function d)
+                (%constructor-compiler-macro g slot-keywords)))
+        (when (fboundp g)
+          (let ((fn (fdefinition g)))
+            (setf (fdefinition d)
+                  (lambda (&rest args)
+                    (let ((remapped
+                            (loop for (k v) on args by #'cddr
+                                  for matched = (or (and (symbolp k)
+                                                         (find (symbol-name k) slot-keywords
+                                                               :key #'symbol-name
+                                                               :test #'string-equal))
+                                                    k)
+                                  collect matched collect v)))
+                      (apply fn remapped))))))))))
 
 (defun apply-default-initargs-to-slots (slots default-initargs)
   "Apply DEFAULT-INITARGS plist (:slot-key initform ...) to SLOTS that do not
