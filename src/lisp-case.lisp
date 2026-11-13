@@ -516,27 +516,29 @@
             form)
         (cons generated-fn (rest form)))))
 
-(defun alias-generated (package dialect-name generated-name)
-  "If GENERATED-NAME is fbound in PACKAGE and DIALECT-NAME is not,
-   make DIALECT-NAME a function alias (and setf alias if applicable),
-   and forward compiler-macros so SBCL inlines slot access and
-   propagates slot types.
-   Does not intern DIALECT-NAME unless GENERATED-NAME exists and is fbound."
+(defun alias-generated (package dialect-name generated-name &optional (setf-p t))
+  "If GENERATED-NAME exists in PACKAGE, forward compiler-macros for
+   DIALECT-NAME (and `(setf ,DIALECT-NAME)` when SETF-P is true) to
+   GENERATED-NAME at compile time, and bind fdefinitions once
+   GENERATED-NAME is fbound.
+   Does not intern DIALECT-NAME unless GENERATED-NAME exists."
   (let ((g (find-symbol generated-name package)))
-    (when (and g (fboundp g))
+    (when g
       (let ((d (intern dialect-name package)))
-        (unless (fboundp d)
-          (setf (fdefinition d) (fdefinition g)))
         (unless (or (eq d g) (compiler-macro-function d))
           (setf (compiler-macro-function d) (%forward-compiler-macro d g)))
-        (when (and (fboundp `(setf ,g))
-                   (not (fboundp `(setf ,d))))
+        (when setf-p
           (let ((sd `(setf ,d))
                 (sg `(setf ,g)))
-            (setf (fdefinition sd) (fdefinition sg))
             (unless (or (eq d g) (compiler-macro-function sd))
               (setf (compiler-macro-function sd)
-                    (%forward-compiler-macro sd sg)))))))))
+                    (%forward-compiler-macro sd sg)))))
+        (when (fboundp g)
+          (unless (fboundp d)
+            (setf (fdefinition d) (fdefinition g)))
+          (when (and (fboundp `(setf ,g))
+                     (not (fboundp `(setf ,d))))
+            (setf (fdefinition `(setf ,d)) (fdefinition `(setf ,g)))))))))
 
 (defun struct-all-slot-names (struct-name fallback-slots)
   "Return a list of all slot name symbols (inherited and direct) for STRUCT-NAME,
@@ -653,11 +655,13 @@
     (when default-pred-p
       (alias-generated package
                          (format nil "~a-p" sn)
-                         (format nil "~a-P" sn)))
+                         (format nil "~a-P" sn)
+                         nil))
     (when default-copier-p
       (alias-generated package
                          (format nil "copy-~a" sn)
-                         (format nil "COPY-~a" sn)))))
+                         (format nil "COPY-~a" sn)
+                         nil))))
 
 (defmacro defstruct* (name-or-options &rest slots)
   "Call CL:DEFSTRUCT, then alias its generated helpers under dialect names.
