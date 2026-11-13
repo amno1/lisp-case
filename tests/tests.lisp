@@ -265,6 +265,26 @@
     (assert (string= (eval* "(princ-to-string (make-pf-rec :tag \"ok\"))" :package :my-app)
                      "#<PF ok>"))
 
+    ;; Redefining defstruct* with removed slots/aliases warns and removes stale aliases
+    (when (find-package :redef-test-pkg) (delete-package :redef-test-pkg))
+    (eval* "(defpackage* :redef-test-pkg (:use :cl :lisp-case) (:case-mode :dialect))" :package :legacy-pkg)
+    (unwind-protect
+         (progn
+           (eval* "(defstruct* (rv-s (:type vector) (:conc-name rv1-)) |Alpha| |Beta|)" :package :redef-test-pkg)
+           (assert (fboundp (find-symbol "rv1-alpha" :redef-test-pkg)))
+           (assert (fboundp (find-symbol "rv1-beta" :redef-test-pkg)))
+           (let ((stale-warns nil))
+             (handler-bind ((warning (lambda (w)
+                                       (push (princ-to-string w) stale-warns)
+                                       (muffle-warning w))))
+               (eval* "(defstruct* (rv-s (:type vector) (:conc-name rv2-)) |Alpha|)" :package :redef-test-pkg))
+             (assert stale-warns)
+             (assert (some (lambda (msg) (search "stale alias" msg :test #'char-equal)) stale-warns))
+             (assert (fboundp (find-symbol "rv2-alpha" :redef-test-pkg)))
+             (assert (not (fboundp (find-symbol "rv1-beta" :redef-test-pkg))))
+             (assert (null (compiler-macro-function (find-symbol "rv1-beta" :redef-test-pkg))))))
+      (when (find-package :redef-test-pkg) (delete-package :redef-test-pkg)))
+
     ;; =========================================================
     ;; E. alias-generated pollution (Blocker 3)
     ;; =========================================================
@@ -1100,6 +1120,9 @@
                  (assert (= (eval* "(let ((p (make-POINT :x 10))) (bump-point p 5) (POINT-x p))"
                                    :package :speed3-upper-test)
                             15))
+                 (assert (compiler-macro-function (find-symbol "POINT-x" :speed3-upper-test)))
+                 (assert (compiler-macro-function `(setf ,(find-symbol "POINT-x" :speed3-upper-test))))
+                 (assert (sb-int:info :function :source-transform (find-symbol "POINT-X" :speed3-upper-test)))
                  (assert (equal (eval* "(read-c (make-c :char #\\a :case :upper))"
                                        :package :speed3-upper-test)
                                 '(#\a :|upper|))))

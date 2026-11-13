@@ -531,7 +531,8 @@
    DIALECT-NAME (and `(setf ,DIALECT-NAME)` when SETF-P is true) to
    GENERATED-NAME at compile time, and bind fdefinitions once
    GENERATED-NAME is fbound.
-   Does not intern DIALECT-NAME unless GENERATED-NAME exists."
+   Does not intern DIALECT-NAME unless GENERATED-NAME exists.
+   Returns (d fn sfn) when DIALECT-NAME is a distinct alias symbol, or NIL."
   (let ((g (find-symbol generated-name package)))
     (when g
       (let ((d (intern dialect-name package)))
@@ -546,9 +547,14 @@
         (when (fboundp g)
           (unless (fboundp d)
             (setf (fdefinition d) (fdefinition g)))
-          (when (and (fboundp `(setf ,g))
+          (when (and setf-p
+                     (fboundp `(setf ,g))
                      (not (fboundp `(setf ,d))))
-            (setf (fdefinition `(setf ,d)) (fdefinition `(setf ,g)))))))))
+            (setf (fdefinition `(setf ,d)) (fdefinition `(setf ,g)))))
+        (unless (eq d g)
+          (list d
+                (and (fboundp d) (fdefinition d))
+                (and setf-p (fboundp `(setf ,d)) (fdefinition `(setf ,d)))))))))
 
 (defun struct-all-slot-names (struct-name fallback-slots)
   "Return a list of all slot name symbols (inherited and direct) for STRUCT-NAME,
@@ -622,7 +628,9 @@
                                                                :test #'string-equal))
                                                     k)
                                   collect matched collect v)))
-                      (apply fn remapped))))))))))
+                      (apply fn remapped))))))
+        (unless (eq d g)
+          (list d (and (fboundp d) (fdefinition d)) nil))))))
 
 (defun apply-default-initargs-to-slots (slots default-initargs)
   "Apply DEFAULT-INITARGS plist (:slot-key initform ...) to SLOTS that do not
@@ -643,35 +651,65 @@
                     (t (list slot (second default-entry))))))
               slots)))
 
+(defvar *struct-aliases* (make-hash-table :test 'equal)
+  "Maps (package . struct-name) to the list of (dialect-sym fn setf-fn) tuples
+   installed by %ALIAS-STRUCT, used to detect and remove stale aliases on redefinition.")
+
+(defun %remove-stale-struct-alias (struct-name package entry)
+  "Warn and remove stale alias ENTRY if its symbol still holds the recorded function."
+  (destructuring-bind (sym fn sfn) entry
+    (warn "Redefining DEFSTRUCT* ~S in ~A: removing stale alias ~S"
+          struct-name (package-name package) sym)
+    (when (and fn (fboundp sym) (eq (fdefinition sym) fn))
+      (fmakunbound sym))
+    (setf (compiler-macro-function sym) nil)
+    (let ((setter `(setf ,sym)))
+      (when (and sfn (fboundp setter) (eq (fdefinition setter) sfn))
+        (fmakunbound setter))
+      (setf (compiler-macro-function setter) nil))))
+
 (defun %alias-struct (package struct-name conc-prefix effective-slots
                       default-ctor-p default-pred-p default-copier-p
                       &optional custom-kw-ctors)
   "Create dialect aliases for STRUCT-NAME's slot accessors and default
-   constructor, predicate, and copier in PACKAGE."
+   constructor, predicate, and copier in PACKAGE. Removes stale aliases from a
+   previous definition of STRUCT-NAME (with a warning) when slots or prefixes
+   change."
   (let ((sn (symbol-name struct-name))
-        (all-slots (struct-all-slot-names struct-name effective-slots)))
-    (dolist (slot all-slots)
-      (let ((ss (string-downcase (string slot))))
-        (alias-generated package
-                         (format nil "~a~a" conc-prefix ss)
-                         (format nil "~a~a" conc-prefix (string slot)))))
-    (when default-ctor-p
-      (alias-constructor package
-                           (format nil "make-~a" sn)
-                           (format nil "MAKE-~a" sn)
-                           all-slots))
-    (dolist (pair custom-kw-ctors)
-      (alias-constructor package (car pair) (cdr pair) all-slots))
-    (when default-pred-p
-      (alias-generated package
-                         (format nil "~a-p" sn)
-                         (format nil "~a-P" sn)
-                         nil))
-    (when default-copier-p
-      (alias-generated package
-                         (format nil "copy-~a" sn)
-                         (format nil "COPY-~a" sn)
-                         nil))))
+        (all-slots (struct-all-slot-names struct-name effective-slots))
+        (entries nil))
+    (flet ((record (entry)
+             (when entry (push entry entries))))
+      (dolist (slot all-slots)
+        (let ((ss (string-downcase (string slot))))
+          (record (alias-generated package
+                                   (format nil "~a~a" conc-prefix ss)
+                                   (format nil "~a~a" conc-prefix (string slot))))))
+      (when default-ctor-p
+        (record (alias-constructor package
+                                   (format nil "make-~a" sn)
+                                   (format nil "MAKE-~a" sn)
+                                   all-slots)))
+      (dolist (pair custom-kw-ctors)
+        (record (alias-constructor package (car pair) (cdr pair) all-slots)))
+      (when default-pred-p
+        (record (alias-generated package
+                                 (format nil "~a-p" sn)
+                                 (format nil "~a-P" sn)
+                                 nil)))
+      (when default-copier-p
+        (record (alias-generated package
+                                 (format nil "copy-~a" sn)
+                                 (format nil "COPY-~a" sn)
+                                 nil))))
+    (let* ((key (cons package struct-name))
+           (new-syms (mapcar #'first entries))
+           (old-entries (gethash key *struct-aliases*)))
+      (dolist (old old-entries)
+        (unless (member (first old) new-syms :test #'eq)
+          (%remove-stale-struct-alias struct-name package old)))
+      (with-table-update (table *struct-aliases*)
+        (setf (gethash key table) entries)))))
 
 (defmacro defstruct* (name-or-options &rest slots)
   "Call CL:DEFSTRUCT, then alias its generated helpers under dialect names.
@@ -684,10 +722,10 @@
    defstruct-description via STRUCT-ALL-SLOT-NAMES. In cross-file compilation where
    the parent struct has not yet been loaded into the compile-time image, the
    :load-toplevel pass completes inherited-slot aliasing when the FASL loads.
-   Re-evaluating defstruct* with a different slot list does not remove aliases for
-   removed slots, and does not overwrite existing aliases for kept slots. Redefinition
-   should be treated as additive (and is not thread-safe against concurrent callers);
-   use a fresh name if you need to change the slot surface."
+   On redefinition of the same struct, stale distinct aliases from removed slots or
+   changed prefixes are unbound with a warning (when they still point to the
+   generated helper), while kept aliases and user-redefined functions are preserved.
+   Redefinition aliasing is not thread-safe against concurrent callers."
   (multiple-value-bind (struct-name options)
       (parse-defstruct-name-and-options name-or-options)
     (let* ((pkg *package*)
