@@ -632,7 +632,8 @@
               slots)))
 
 (defun %alias-struct (package struct-name conc-prefix effective-slots
-                      default-ctor-p default-pred-p default-copier-p)
+                      default-ctor-p default-pred-p default-copier-p
+                      &optional custom-kw-ctors)
   "Create dialect aliases for STRUCT-NAME's slot accessors and default
    constructor, predicate, and copier in PACKAGE."
   (let ((sn (symbol-name struct-name)))
@@ -647,6 +648,9 @@
                            (format nil "MAKE-~a" sn)
                            effective-slots
                            struct-name))
+    (dolist (pair custom-kw-ctors)
+      (alias-constructor package (car pair) (cdr pair)
+                         effective-slots struct-name))
     (when default-pred-p
       (alias-generated package
                          (format nil "~a-p" sn)
@@ -712,25 +716,10 @@
       (setf custom-kw-ctors (nreverse custom-kw-ctors))
       `(progn
          (cl:defstruct ,cl-name-or-options ,@effective-slots)
-         ,@(mapcar (lambda (pair)
-                     (let ((user-ctor (car pair))
-                           (raw-ctor (cdr pair)))
-                       `(defun ,user-ctor (&rest args)
-                          (let ((slot-keywords
-                                  (mapcar (lambda (s) (intern (symbol-name s) :keyword))
-                                          (struct-all-slot-names ',struct-name ',effective-slots))))
-                            (apply #',raw-ctor
-                                   (loop for (k v) on args by #'cddr
-                                         for matched = (or (and (symbolp k)
-                                                                (find (symbol-name k) slot-keywords
-                                                                      :key #'symbol-name
-                                                                      :test #'string-equal))
-                                                           k)
-                                         collect matched collect v))))))
-                   custom-kw-ctors)
          (eval-when (:compile-toplevel :load-toplevel :execute)
            (%alias-struct ',pkg ',struct-name ,conc-prefix ',effective-slots
-                          ,default-ctor-p ,default-pred-p ,default-copier-p))))))
+                          ,default-ctor-p ,default-pred-p ,default-copier-p
+                          ',custom-kw-ctors))))))
 
 ;; Route lowercase "defstruct", "defstruct*", "defpackage*", and "in-package*" through the resolution table.
 (register-resolution "defstruct" 'lisp-case:defstruct*)
