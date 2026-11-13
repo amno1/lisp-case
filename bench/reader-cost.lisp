@@ -1,12 +1,18 @@
 ;;;; bench/reader-cost.lisp
 ;;;; Benchmark measuring the lexical reader overhead of lisp-case:read-from-string*
 ;;;; compared to plain Eclector eclector.reader:read-from-string.
+;;;;
+;;;; Standalone executable benchmark script, also loadable by build tools and 'make bench'.
 
 (defpackage :lisp-case.benchmark.reader
   (:use :cl :lisp-case)
-  (:export #:run-reader-benchmarks))
+  (:export #:run-reader-benchmarks
+           #:*run-benchmarks-on-load*))
 
 (in-package :lisp-case.benchmark.reader)
+
+(defvar *run-benchmarks-on-load* t
+  "When non-nil, automatically runs benchmarks when this file is loaded.")
 
 (defpackage* :reader-bench-dialect
   (:use :cl :lisp-case)
@@ -82,4 +88,5 @@
   (format t "========================================================================~%~%")
   (values))
 
-(run-reader-benchmarks :iters 20000)
+(when *run-benchmarks-on-load*
+  (run-reader-benchmarks :iters 20000))

@@ -205,7 +205,7 @@ The architecture is deliberately split into a portable core and an implementatio
     ```
 ## Performance
 
-Due to use of Eclector, the provided lisp-reader is ~3.5x ~ 7.5x slower than built-in SBCL reader. If you want somewhat better performance,
+Due to use of Eclector, the provided lisp-reader is ~3.5x ~ 7.5x slower than built-in SBCL reader. Measured against plain Eclector, the resolver adds ~2-4 ns/char; the 3.5x-7.5x figure is Eclector's own overhead vs SBCL's reader. If you want somewhat better performance,
 [my own fork](https://github.com/amno1/Eclector) of Eclector is slightly faster, somewhere ~2.5x ~ 3.5x slower than SBCL's.
 
 ## License
