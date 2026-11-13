@@ -1,7 +1,7 @@
 (defsystem "lisp-case"
   :version "0.2.2"
   :author "arthur"
-  :license "GPL-3.0-or-later"
+  :license "LLGPL"
   :description "Case-sensitive dialect of Common Lisp operating at lexical and printer boundary"
   :depends-on ("eclector")
   :pathname "src"
@@ -13,7 +13,7 @@
 (defsystem "lisp-case/tests"
   :version "0.2.2"
   :author "arthur"
-  :license "GPL-3.0-or-later"
+  :license "LLGPL"
   :description "Tests for lisp-case"
   :depends-on ("lisp-case")
   :pathname "tests"

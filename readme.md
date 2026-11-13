@@ -2,13 +2,11 @@
 
 > Own the case.
 
-Welcome to `lisp-case`. This is a cold case worth reopening. It's also a case-sensitive dialect of Common Lisp that operates entirely at the lexical boundary. 
+Welcome to `lisp-case` - a cold case worth reopening! 
 
-It provides a case-preserving, case-sensitive dialect where `foo`, `Foo`, and `FOO` are three different symbols. The architecture is split in two: an implementation-independent reader built on top of Eclector, and an implementation-specific printer patch. While it is unfortunately impossible to achieve true WYSIWYG case-sensitivity without poking into printer internals, we can do it entirely from an external package, so we don't need to fork a Lisp implementation.
+Puns aside, lisp-case provides a case-sensitive and case-preserving dialect of Common Lisp that operates entirely at the lexical boundary, and is backwards-compatible with the existing Common Lisp code. 
 
-The goal is to avoid hacking the FASL format, and stay 100% backwards compatible at the source level so we don't break external libraries. In other words, Quicklisp should keep working after we load this into our image. 
-
-The investigation leading to this work revealed [modern-mode in Allegro Lisp](https://franz.com/support/documentation/case.html "Allegro CL Case Modes"), which addresses the same problem, but does so with a massive intrusion into the Lisp runtime. But I do warmly suggest reading that page as a good evidence of the problems which we have to address and reasons for doing this. Personally, I wish to implement a case-sensitive Lisp dialect (Emacs Lisp) on top of Common Lisp.
+It means `foo`, `Foo`, and `FOO` are three different symbols in this dialect. The architecture is split in two: an implementation independent reader built on top of Eclector, and an implementation-specific printer patch. Unfortunately, it is impossible to achieve true WYSIWYG case-sensitivity without poking into printer internals, at least we can do it entirely from an external package, so we don't need to fork the Lisp implementation. This package provides an implementation for SBCL, but I would be happy if someone would like to try it in other implementations. 
 
 ## Quickstart
 
@@ -20,17 +18,18 @@ The investigation leading to this work revealed [modern-mode in Allegro Lisp](ht
 
 ## Features
 
-This library implements **case-sensitivity per package** which means `foo`, `Foo`, and `FOO` are distinct symbols and it is controllable per package. 
+The case-sensitivity is controllable per package.
 
-The reader emits **ANSI-compatible output**, which means standard Common Lisp symbols work as you would expect them after the reader phase. The reader maps `car` to `CL:CAR` before the compiler ever sees it. Thus the compiler, CLOS, the package system, and the FASL loader remain completely untouched.
+The reader emits **ANSI-compatible output**, which means standard Common Lisp symbols work as expected after the reader phase. The reader maps `car` to `CL:CAR` before the compiler sees it. Thus the compiler, CLOS, the package system, and the FASL loader remain unaffected.
 
-This is also relatively efficient since it incurs **zero runtime cost** since all the translation happens at read and print time. Compiled code runs at native ANSI speed. Reading is slightly more expensive, so if you call Lisp reader at runtime it is also slightly more expensive and printing is a bit more expensive.
+This is also relatively efficient since it incurs **zero runtime cost** since all the translation happens at read and print time. Compiled code runs at native ANSI speed, modulo printing. Reading is slightly more expensive, so if you call Lisp reader at runtime it is also slightly more expensive and printing is a bit more expensive.
 
-To be as least intrusive as possible, the **legacy is the default**. Every existing package stays in `:upcase` mode unless it explicitly opts in.
-
-Since we don't touch the compiler and compilation mode, **FASL files stay portable**. Compiled dialect code saves a standard ANSI FASL which I think is important since no weird mode bits or load-time translation layers are required, which simplifies things considerably.
+To be as least intrusive as possible, the legacy is the default mode, i.e. every existing package stays in `:upcase` mode unless it explicitly opts in.
 
 The WYSIWYG printing guarantee is provided by `prin1` (and `print`, `format ~S`), which outputs lowercase for standard CL symbols in dialect mode (`car` rather than `CAR`) and escaped exact case for dialect symbols (`|foo|`, `|Foo|`). In accordance with ANSI CL 22.1.3.3.2, `princ` (and `format ~A`) outputs the characters of the symbol's `symbol-name` without package prefixes or vertical-bar delimiters (`CAR` for `cl:car`, `foo` for `|foo|`).
+
+Everything happends at read or print time, which means compiler is unaware and independent of case sensitivity. 
+Since we don't touch the compiler and compilation mode, implicitly FASL files stay portable. Compiled dialect code saves a standard ANSI FASL which can be loaded by ordinary Common Lisp reader and we can load ordinary FASL files, without any translation at load-time or special loader. Since we stay 100% backwards compatible at the source level it means we don't break external libraries. In other words, it means  Quicklisp keeps working as usual after we load this into our image. 
 
 ## REPL Scope and Usage
 
@@ -154,7 +153,9 @@ This is a working prototype.
 
 ## Prior art
 
-The question of case sensitivity in Common Lisp has surfaced repeatedly over the decades, with three notable prior designs occupying different points in the tradeoff space:
+Before I started, I of course did a research and found [modern-mode in Allegro Lisp](https://franz.com/support/documentation/case.html "Allegro CL Case Modes") and CLisp's case-sensitive-packages. Allegro addresses the same problem, but does so with a massive intrusion into the Lisp runtime. I have not used Allegro, I don't have it, but as understand what I read, one can have either "modern" or "legacy" binary, and the two are not mixable. By the way, I do warmly suggest reading that page as a good summary of the problems which we have to address and reasons for doing this. Personally, I wish to implement a case-sensitive Lisp dialect (Emacs Lisp) on top of Common Lisp.
+
+The question of case sensitivity in Common Lisp has surfaced repeatedly over the decades, with two notable prior designs occupying different points in the tradeoff space:
 
 * **Allegro CL Modern Mode:** Replaces the runtime image's symbol case convention globally so `COMMON-LISP` symbols live in lowercase (`car`, `defun`). This gives true lowercase symbols everywhere, but requires a separate non-ANSI runtime image, breaks standard FASL compatibility, and causes friction with portable libraries that assume uppercase `SYMBOL-NAME`s.
 * **CLISP Case-Sensitive Packages (`CS-COMMON-LISP`):** Introduces per-package `:case-sensitive` / `:case-inverted` modes alongside a parallel `CS-COMMON-LISP` (`CS-CL`) package hierarchy. While per-package isolation is clean, code must import from the implementation-specific `CS-CL` package rather than standard `CL`.
@@ -176,15 +177,18 @@ The architecture is deliberately split into a portable core and an implementatio
   * Per-package case modes (`defpackage*`, `in-package*`, `package-case-mode`).
   * The static resolution table for `COMMON-LISP`, lambda-list keywords, and `LOOP` keywords.
   * File compilation, loading, and the portable dialect REPL (`read-from-string*`, `eval*`, `compile-file*`, `load*`, `repl`).
+
 * **SBCL-specific (`src/printer.lisp`, `defstruct*` slot introspection, and `install-repl-patch`):**
   * **Printer hook (`sb-impl::output-symbol`):** Intercepts symbol printing so dialect symbols print case-sensitively and standard CL symbols print in lowercase when in a `:dialect` package.
   * **Package-local nicknames (`sb-ext:package-local-nicknames`):** Used by the printer prefix generator to respect local package nicknames.
   * **Structure slot introspection (`sb-kernel:find-defstruct-description`, `sb-int:info`):** Used by `defstruct*` to discover inherited slots for `(:include ...)` structures; a fallback to direct slot specifications is already built in.
   * **Top-level REPL hook (`sb-int:*repl-read-form-fun*`):** Used by the optional `(install-repl-patch)` / `(uninstall-repl-patch)` helpers. This internal hook is version-fragile and is not required when using the portable `(lisp-case:repl)`.
   * **Copy-on-write hash tables:** `*resolution-table*` and `*package-case-modes*` are plain (unsynchronized) hash tables. Readers do an ordinary `gethash` on whatever table the variable currently holds, with no lock. Writers (`register-resolution`, `register-compatibility-package`, `unregister-compatibility-package`, `(setf package-case-mode)`) copy the table under a mutex, modify the copy, and swap it in with a single store, so a reader sees either the old or the new table, never a partial one. `register-compatibility-package` copies once per package, not once per symbol, and is safe to call at any time. Code that mutates these tables directly with `(setf (gethash ...))` bypasses this and is not thread-safe; use the registration functions.
+
 * **Target hooks on other implementations (contributions welcome):**
   * **CCL (Clozure CL):** `ccl::write-pname` / `ccl::write-symbol` and `ccl:package-local-nicknames`.
   * **ECL / ABCL / CLISP:** TBD — contributions welcome.
+
 * **ASDF system layout for ports:**
   * `lisp-case.asd` can select implementation backends via `:if-feature`:
     ```lisp
@@ -192,7 +196,11 @@ The architecture is deliberately split into a portable core and an implementatio
                  (:file "printer-sbcl" :if-feature :sbcl)
                  (:file "printer-ccl"  :if-feature :ccl))
     ```
+## Performance
+
+Due to use of Eclector, the provided lisp-reader is ~3.5x ~ 7.5x slower than built-in SBCL reader. If you want somewhat better performance,
+[my own fork](https://github.com/amno1/Eclector) of Eclector is slightly faster, somewhere ~2.5x ~ 3.5x slower than SBCL's.
 
 ## License
 
-GPL-3.0-or-later.
+LLGPL (Lisp Lesser General Public License). See [LICENSE](LICENSE).
