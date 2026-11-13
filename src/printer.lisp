@@ -125,6 +125,15 @@
         (t
          (output-escaped-token name stream))))))
 
+(defun check-printer-internals (&optional (symbol 'sb-impl::output-symbol))
+  "Verify that SBCL's internal symbol printer hook SYMBOL is bound; signal a clear error otherwise."
+  (unless (fboundp symbol)
+    (error "SBCL internals not found on ~A ~A: ~S is missing or unbound"
+           (lisp-implementation-type)
+           (lisp-implementation-version)
+           symbol))
+  t)
+
 (defun lisp-case-output-symbol (symbol package stream)
   "Intercept SBCL's core symbol printer to apply lisp-case semantics."
   (let* ((sym-pkg (or package (symbol-package symbol)))
@@ -133,24 +142,34 @@
          (sym-mode (if sym-pkg (package-case-mode sym-pkg) :legacy)))
     (if (and (eq current-mode :legacy) (eq sym-mode :legacy))
         ;; Fast path: standard SBCL printer
-        (funcall *original-output-symbol* symbol package stream)
+        (progn
+          (unless *original-output-symbol*
+            (error "Original SBCL printer function is unavailable on ~A ~A"
+                   (lisp-implementation-type)
+                   (lisp-implementation-version)))
+          (funcall *original-output-symbol* symbol package stream))
         ;; Dialect path: either *package* is :dialect or symbol belongs to a :dialect package
         (print-dialect-symbol-full symbol sym-pkg stream))))
 
 (defun install-printer-patch ()
   "Hijack sb-impl::output-symbol with lisp-case printer semantics."
-  (unless (fboundp 'sb-impl::output-symbol)
-    (error "SBCL internals not found: sb-impl::output-symbol is missing"))
+  (check-printer-internals 'sb-impl::output-symbol)
   (let ((current (fdefinition 'sb-impl::output-symbol)))
     (unless (eq current #'lisp-case-output-symbol)
-      (setf *printer-patch-saved* current)))
+      (setf *printer-patch-saved* current)
+      (unless *original-output-symbol*
+        (setf *original-output-symbol* current))))
   (sb-ext:without-package-locks
     (setf (fdefinition 'sb-impl::output-symbol) #'lisp-case-output-symbol)))
 
 (defun uninstall-printer-patch ()
   "Restore SBCL's original sb-impl::output-symbol."
+  (check-printer-internals 'sb-impl::output-symbol)
   (let ((target (or *printer-patch-saved* *original-output-symbol*)))
-    (when target
-      (sb-ext:without-package-locks
-        (setf (fdefinition 'sb-impl::output-symbol) target))
-      (setf *printer-patch-saved* nil))))
+    (unless target
+      (error "Cannot uninstall printer patch on ~A ~A: original sb-impl::output-symbol was not captured"
+             (lisp-implementation-type)
+             (lisp-implementation-version)))
+    (sb-ext:without-package-locks
+      (setf (fdefinition 'sb-impl::output-symbol) target))
+    (setf *printer-patch-saved* nil)))

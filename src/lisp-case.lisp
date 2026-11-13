@@ -5,7 +5,6 @@
 ;;;; The compiler, FASL format, CLOS, and package system are untouched.
 
 (defpackage :lisp-case
-  (:nicknames :dialect)
   (:use :cl)
   (:export #:defpackage* #:in-package*
            #:package-case-mode #:*package-case-modes*
@@ -284,15 +283,18 @@
        (make-symbol (if (or escape-p (eq (package-case-mode *package*) :dialect))
                         symbol-name
                         (string-upcase symbol-name))))
-      ;; Keywords: exact match first for identity stability, then legacy uppercase fallback, then intern exact.
+      ;; Keywords: legacy packages always upcase; dialect packages check exact match first,
+      ;; then legacy uppercase fallback, then intern exact.
       ((eq package-indicator :keyword)
        (if escape-p
            (intern symbol-name :keyword)
-           (if (notany #'upper-case-p symbol-name)
-               (or (find-symbol symbol-name :keyword)
-                   (find-symbol (string-upcase symbol-name) :keyword)
+           (if (eq (package-case-mode *package*) :dialect)
+               (if (notany #'upper-case-p symbol-name)
+                   (or (find-symbol symbol-name :keyword)
+                       (find-symbol (string-upcase symbol-name) :keyword)
+                       (intern symbol-name :keyword))
                    (intern symbol-name :keyword))
-               (intern symbol-name :keyword))))
+               (intern (string-upcase symbol-name) :keyword))))
       ;; Escaped tokens are taken verbatim in either mode; no mode lookup needed.
       (escape-p
        (call-next-method client input-stream

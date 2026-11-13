@@ -410,6 +410,10 @@
     ;; Escaped keyword
     (assert (eq (read-from-string* ":|foo|") :|foo|))
     (assert (not (eq (read-from-string* ":|foo|") :foo)))
+    ;; Keywords in a :legacy package always upcase unless escaped (matching README table)
+    (let ((lkw (read-from-string* ":fresh-legacy-kw-xyz" :package :legacy-pkg)))
+      (assert (keywordp lkw))
+      (assert (string= (symbol-name lkw) "FRESH-LEGACY-KW-XYZ")))
 
     ;; Keyword resolution identity stability: exact match first
     (assert (eq (read-from-string* ":foo") :|foo|))
@@ -658,6 +662,17 @@
                  (sb-ext:remove-package-local-nickname "app" :legacy-pkg)))))
 
       (uninstall-printer-patch))
+
+    ;; Printer internals guard signals clear error with SBCL version if target symbol is missing
+    (let ((err-msg nil))
+      (assert (eq (handler-case
+                      (lisp-case::check-printer-internals 'lisp-case::%missing-sbcl-internal%)
+                    (error (e)
+                      (setf err-msg (princ-to-string e))
+                      :errored)
+                    (:no-error (&rest r) (declare (ignore r)) :ok))
+                  :errored))
+      (assert (search (lisp-implementation-version) err-msg)))
 
     ;; =========================================================
     ;; L. Standard Macros Verification: DEFCLASS
@@ -959,6 +974,56 @@
              (assert (eq (package-case-mode "evalonly-pkg") :dialect))
              (assert (eq (read-from-string* "evalonly-pkg::zed" :package :my-app) made)))
         (delete-package "evalonly-pkg")))
+    ;; defpackage* string-name vs keyword-name semantics in dialect and legacy modes
+    (dolist (name '("str-pkg-lower" "STR-PKG-UPPER" "str-pkg-kw" "STR-PKG-KW" "STR-PKG-LEG" "str-pkg-leg-str"))
+      (when (find-package name) (delete-package name)))
+    (unwind-protect
+         (progn
+           ;; From :dialect mode: keyword follows dialect case, strings stay verbatim
+           (eval* "(defpackage* \"str-pkg-lower\" (:use) (:case-mode :dialect))" :package :my-app)
+           (eval* "(defpackage* \"STR-PKG-UPPER\" (:use) (:case-mode :dialect))" :package :my-app)
+           (eval* "(defpackage* :str-pkg-kw (:use) (:case-mode :dialect))" :package :my-app)
+           (assert (find-package "str-pkg-lower"))
+           (assert (find-package "STR-PKG-UPPER"))
+           (assert (find-package "str-pkg-kw"))
+           (assert (null (find-package "STR-PKG-KW")))
+           (assert (eq (package-case-mode "str-pkg-lower") :dialect))
+           (assert (eq (package-case-mode "STR-PKG-UPPER") :dialect))
+           (assert (eq (package-case-mode "str-pkg-kw") :dialect))
+           ;; From :legacy mode: keyword upcases, lowercase string stays lowercase
+           (eval* "(defpackage* :str-pkg-leg (:use) (:case-mode :dialect))" :package :legacy-pkg)
+           (eval* "(defpackage* \"str-pkg-leg-str\" (:use) (:case-mode :dialect))" :package :legacy-pkg)
+           (assert (find-package "STR-PKG-LEG"))
+           (assert (find-package "str-pkg-leg-str"))
+           (assert (eq (package-case-mode "STR-PKG-LEG") :dialect))
+           (assert (eq (package-case-mode "str-pkg-leg-str") :dialect)))
+      (dolist (name '("str-pkg-lower" "STR-PKG-UPPER" "str-pkg-kw" "STR-PKG-KW" "STR-PKG-LEG" "str-pkg-leg-str"))
+        (when (find-package name) (delete-package name))))
+
+    ;; (in-package "CL-USER") vs (in-package :cl-user) vs (in-package 'cl-user)
+    ;; in both :legacy and :dialect modes
+    (dolist (mode-pkg (list :legacy-pkg :my-app))
+      (let ((*package* (find-package mode-pkg)))
+        (with-input-from-string (s "(in-package \"CL-USER\")")
+          (let ((forms (lisp-case::read-dialect-file-forms s)))
+            (assert (equal forms '((cl:in-package "CL-USER"))))
+            (assert (eq *package* (find-package :cl-user)))))
+        (setf *package* (find-package mode-pkg))
+        (with-input-from-string (s "(in-package :cl-user)")
+          (let ((forms (lisp-case::read-dialect-file-forms s)))
+            (assert (equal (length forms) 1))
+            (assert (eq *package* (find-package :cl-user)))))
+        (setf *package* (find-package mode-pkg))
+        (assert (eq (handler-case
+                        (with-input-from-string (s "(in-package 'cl-user)")
+                          (lisp-case::read-dialect-file-forms s))
+                      (error () :errored)
+                      (:no-error (&rest r) (declare (ignore r)) :ok))
+                    :errored))))
+
+    ;; No :dialect nickname collision hazard on :lisp-case
+    (assert (null (find-package :dialect)))
+
     ;; install-simple-mode (the CL3 :invert trick on a temporary readtable)
     (let ((rt (copy-readtable nil)))
       (assert (eq (install-simple-mode rt) rt))
@@ -966,7 +1031,8 @@
 
     ;; S. Speed-3 defstruct* compilation: zero compiler notes and zero warnings
     ;; Covers standard struct, (:type vector) :named (:copier nil), (:conc-name nil),
-    ;; and custom keyword constructor under (declaim (optimize (speed 3) (safety 0))).
+    ;; custom keyword constructor, (:print-object ...), and (:print-function ...)
+    ;; under (declaim (optimize (speed 3) (safety 0))).
     (when (find-package :speed3-struct-test)
       (delete-package :speed3-struct-test))
     (let ((notes nil)
@@ -979,9 +1045,11 @@
           (write-line "(defstruct* s3-point (x 0 :type (signed-byte 32)) (y 0 :type (signed-byte 32)))" out)
           (write-line "(defstruct* (s3-vec (:type vector) :named (:copier nil) (:constructor make-s3v)) (u 0 :type (signed-byte 32)) (v 0 :type (signed-byte 32)))" out)
           (write-line "(defstruct* (s3-bare (:conc-name nil)) (bare-val 0 :type (signed-byte 32)))" out)
-          (write-line "(defun sum-s3 (p v b)" out)
-          (write-line "  (declare (type s3-point p) (type s3-bare b))" out)
-          (write-line "  (+ (s3-point-x p) (s3-point-y p) (the (signed-byte 32) (s3-vec-u v)) (bare-val b)))" out))
+          (write-line "(defstruct* (s3-po (:print-object (lambda (o s) (format s \"#<PO ~D>\" (s3-po-v o))))) (v 0 :type (signed-byte 32)))" out)
+          (write-line "(defstruct* (s3-pf (:print-function (lambda (o s d) (declare (ignore d)) (format s \"#<PF ~D>\" (s3-pf-v o))))) (v 0 :type (signed-byte 32)))" out)
+          (write-line "(defun sum-s3 (p v b po pf)" out)
+          (write-line "  (declare (type s3-point p) (type s3-bare b) (type s3-po po) (type s3-pf pf))" out)
+          (write-line "  (+ (s3-point-x p) (s3-point-y p) (the (signed-byte 32) (s3-vec-u v)) (bare-val b) (s3-po-v po) (s3-pf-v pf)))" out))
         (let ((fasl nil))
           (unwind-protect
                (progn
@@ -993,9 +1061,11 @@
                  (assert (null notes) () "Unexpected compiler notes: ~S" (nreverse notes))
                  (assert (null warnings) () "Unexpected warnings: ~S" (nreverse warnings))
                  (load* fasl)
-                 (assert (= (eval* "(sum-s3 (make-s3-point :x 10 :y 20) (make-s3v :u 3 :v 4) (make-s3-bare :bare-val 5))"
+                 (assert (= (eval* "(sum-s3 (make-s3-point :x 10 :y 20) (make-s3v :u 3 :v 4) (make-s3-bare :bare-val 5) (make-s3-po :v 6) (make-s3-pf :v 7))"
                                    :package :speed3-struct-test)
-                            38)))
+                            51))
+                 (assert (string= (eval* "(princ-to-string (make-s3-po :v 9))" :package :speed3-struct-test) "#<PO 9>"))
+                 (assert (string= (eval* "(princ-to-string (make-s3-pf :v 11))" :package :speed3-struct-test) "#<PF 11>")))
             (uiop:delete-file-if-exists fasl)
             (when (find-package :speed3-struct-test)
               (delete-package :speed3-struct-test)))))
@@ -1042,7 +1112,7 @@
   (let ((saved-output-symbol (fdefinition 'sb-impl::output-symbol)))
     (unwind-protect
          (progn
-           (format t "Running lisp-case test suite (Sections A-R)...~%")
+           (format t "Running lisp-case test suite (Sections A-T)...~%")
            ;; First run: un-muffled so any unexpected warnings/conflicts surface
            (run-tests-suite)
            ;; Verify K: printer is unpatched after run
@@ -1066,7 +1136,7 @@
            (assert (null (sb-ext:package-local-nicknames (find-package :legacy-pkg)))
                    () "Package-local nicknames for LEGACY-PKG were not cleaned up on second run")
 
-           (format t "All dialect tests (A-R) passed successfully.~%")
+           (format t "All dialect tests (A-T) passed successfully.~%")
            t)
       ;; Restore caller's exact prior sb-impl::output-symbol fdefinition
       (sb-ext:without-package-locks
