@@ -1021,8 +1021,8 @@
         (when (find-package name) (delete-package name))))
 
     ;; (in-package "CL-USER") vs (in-package :cl-user) vs (in-package 'cl-user)
-    ;; in both :legacy and :dialect modes
-    (dolist (mode-pkg (list :legacy-pkg :my-app))
+    ;; in both :dialect and :legacy modes, independent of execution order
+    (dolist (mode-pkg (list :my-app :legacy-pkg))
       (let ((*package* (find-package mode-pkg)))
         (with-input-from-string (s "(in-package \"CL-USER\")")
           (let ((forms (lisp-case::read-dialect-file-forms s)))
@@ -1040,6 +1040,79 @@
                       (error () :errored)
                       (:no-error (&rest r) (declare (ignore r)) :ok))
                     :errored))))
+
+    ;; in-package / in-package* order independence with fresh uninterned keyword
+    (let ((pkg-name (gensym "FRESH-IN-PKG-")))
+      (make-package pkg-name :use nil)
+      (unwind-protect
+           (let ((kw-str (string-downcase (string pkg-name))))
+             ;; In :my-app (dialect mode), reading :kw-str creates lowercase keyword
+             (let ((*package* (find-package :my-app)))
+               (with-input-from-string (s (format nil "(in-package :~A)" kw-str))
+                 (let ((forms (lisp-case::read-dialect-file-forms s)))
+                   (assert (equal (length forms) 1))
+                   (assert (eq *package* (find-package pkg-name)))))))
+        (delete-package pkg-name)))
+
+    ;; in-package* macro expansion with case-insensitive package finding
+    (let ((pkg-name (gensym "FRESH-IN-PKG-MACRO-")))
+      (make-package pkg-name :use nil)
+      (unwind-protect
+           (let* ((kw (intern (string-downcase (string pkg-name)) :keyword))
+                  (form (macroexpand-1 `(in-package* ,kw))))
+             (assert (equal form `(cl:in-package ,(string pkg-name)))))
+        (delete-package pkg-name)))
+
+    ;; Mixed-case package-name resolution with case-mismatched package designators
+    (when (find-package "MixedCaseIndicatorPkg")
+      (delete-package "MixedCaseIndicatorPkg"))
+    (unwind-protect
+         (progn
+           (eval* "(defpackage* \"MixedCaseIndicatorPkg\" (:use :cl) (:case-mode :dialect) (:export #:exported-fn))" :package :my-app)
+           (eval* "(in-package* \"MixedCaseIndicatorPkg\")" :package :my-app)
+           (let ((p (find-package "MixedCaseIndicatorPkg")))
+             (intern "internal-fn" p))
+           (assert (eq (package-case-mode "MixedCaseIndicatorPkg") :dialect))
+           (assert (eq (package-case-mode "mixedcaseindicatorpkg") :dialect))
+           (assert (eq (package-case-mode :|mixedcaseindicatorpkg|) :dialect))
+           ;; Resolving from :my-app (dialect mode) with lowercase qualifier
+           (let ((sym (read-from-string* "mixedcaseindicatorpkg:exported-fn" :package :my-app)))
+             (assert (eq (symbol-package sym) (find-package "MixedCaseIndicatorPkg")))
+             (assert (string= (symbol-name sym) "exported-fn")))
+           ;; Internal symbol access with double-colon
+           (let ((sym (read-from-string* "mixedcaseindicatorpkg::internal-fn" :package :my-app)))
+             (assert (eq (symbol-package sym) (find-package "MixedCaseIndicatorPkg")))
+             (assert (string= (symbol-name sym) "internal-fn")))
+           ;; Resolving from :legacy-pkg (legacy mode) with lowercase qualifier
+           (let ((sym (read-from-string* "mixedcaseindicatorpkg::|internal-fn|" :package :legacy-pkg)))
+             (assert (eq (symbol-package sym) (find-package "MixedCaseIndicatorPkg")))
+             (assert (string= (symbol-name sym) "internal-fn"))))
+      (when (find-package "MixedCaseIndicatorPkg")
+        (delete-package "MixedCaseIndicatorPkg")))
+
+    ;; *struct-aliases* dead package pruning on deleted packages
+    (let ((temp-pkg (make-package (gensym "TEMP-STRUCT-PKG-") :use '(:cl :lisp-case))))
+      (unwind-protect
+           (progn
+             (eval* "(defstruct* (temp-prune-st (:conc-name tp-)) (slot-a 1))" :package temp-pkg)
+             (let ((st-sym (find-symbol "TEMP-PRUNE-ST" temp-pkg)))
+               (assert (gethash (cons temp-pkg st-sym) lisp-case::*struct-aliases*)))
+             ;; Delete package
+             (delete-package temp-pkg)
+             (assert (null (package-name temp-pkg)))
+             ;; Defining another struct triggers pruning of deleted package entries
+             (eval* "(defstruct* prune-trigger (x 0))" :package :my-app)
+             (let ((dead-count 0))
+               (maphash (lambda (k v)
+                          (declare (ignore v))
+                          (when (and (consp k)
+                                     (packagep (car k))
+                                     (null (package-name (car k))))
+                            (incf dead-count)))
+                        lisp-case::*struct-aliases*)
+               (assert (zerop dead-count))))
+        (when (and (packagep temp-pkg) (package-name temp-pkg))
+          (delete-package temp-pkg))))
 
     ;; No :dialect nickname collision hazard on :lisp-case
     (assert (null (find-package :dialect)))

@@ -55,13 +55,31 @@
        (multiple-value-prog1 (progn ,@body)
          (setf ,place ,var)))))
 
+(defun find-package-case-insensitive (package-indicator)
+  "Find a package by PACKAGE-INDICATOR trying exact match, string-upcase,
+   and case-insensitive match against package names and nicknames."
+  (cond
+    ((packagep package-indicator) package-indicator)
+    ((null package-indicator) nil)
+    ((or (symbolp package-indicator) (stringp package-indicator) (characterp package-indicator))
+     (let* ((name (string package-indicator)))
+       (or (find-package package-indicator)
+           (find-package (string-upcase name))
+           (find name (list-all-packages)
+                 :key #'package-name
+                 :test #'string-equal)
+           (find name (list-all-packages)
+                 :test (lambda (target pkg)
+                         (member target (package-nicknames pkg) :test #'string-equal))))))
+    (t nil)))
+
 (defun package-case-mode (package)
-  (gethash (if (packagep package) package (find-package package))
+  (gethash (if (packagep package) package (find-package-case-insensitive package))
            *package-case-modes* :legacy))
 
 (defun (setf package-case-mode) (mode package)
   (check-type mode (member :legacy :dialect))
-  (let ((pkg (find-package package)))
+  (let ((pkg (find-package-case-insensitive package)))
     (with-table-update (table *package-case-modes*)
       (setf (gethash pkg table) mode))))
 
@@ -85,7 +103,9 @@
        (eval-when (:compile-toplevel :load-toplevel :execute)
          (setf (package-case-mode ',name) ,mode)))))
 
-(defmacro in-package* (name) `(cl:in-package ,name))
+(defmacro in-package* (name)
+  (let ((pkg (find-package-case-insensitive name)))
+    `(cl:in-package ,(if pkg (package-name pkg) name))))
 
 ;;; =============================================================
 ;;; 2. Resolution table: lowercase token -> symbol
@@ -187,8 +207,7 @@
   (cond
     ((member indicator '(nil :current :keyword)) indicator)
     (t
-     (let ((pkg (or (find-package indicator)
-                    (find-package (string-upcase indicator)))))
+     (let ((pkg (find-package-case-insensitive indicator)))
        (if pkg (package-name pkg) indicator)))))
 
 (defun package-mode-for-indicator (package-indicator)
@@ -196,8 +215,7 @@
     ((eq package-indicator :current) (package-case-mode *package*))
     ((eq package-indicator :keyword) :legacy)
     ((null package-indicator) (package-case-mode *package*))
-    (t (let ((pkg (or (find-package package-indicator)
-                      (find-package (string-upcase package-indicator)))))
+    (t (let ((pkg (find-package-case-insensitive package-indicator)))
          (if pkg (package-case-mode pkg) :legacy)))))
 
 ;;; =============================================================
@@ -209,8 +227,7 @@
   (cond ((eq package-indicator :current) *package*)
         ((eq package-indicator :keyword) (find-package :keyword))
         ((null package-indicator) nil)
-        (t (or (find-package package-indicator)
-               (find-package (string-upcase package-indicator))))))
+        (t (find-package-case-insensitive package-indicator))))
 
 (defun resolve-dialect-symbol (package-indicator symbol-name internp &optional resolved-package)
   "RESOLVED-PACKAGE, if given, is the package PACKAGE-INDICATOR designates."
@@ -384,7 +401,8 @@
    when top-level DEFPACKAGE / DEFPACKAGE* / IN-PACKAGE forms are read.
    Bodies of (EVAL-WHEN (:COMPILE-TOPLEVEL ...) ...) are evaluated here, at read
    time, so later forms read correctly; COMPILE-FILE* then compiles the same
-   forms, so such bodies run twice (once at read time, once at compile time).
+   forms, so such bodies run at least twice (at read time and compile time, plus
+   load/execution time if :LOAD-TOPLEVEL or :EXECUTE are specified).
    Keep them idempotent.  :EXECUTE / EVAL situations are not evaluated here."
   (let ((eof (list :eof))
         (forms nil))
@@ -412,8 +430,7 @@
                                  (symbol-name op) form))
                         (let* ((pkg-desig (second form))
                                (pkg (and (or (symbolp pkg-desig) (stringp pkg-desig) (characterp pkg-desig))
-                                         (or (find-package pkg-desig)
-                                             (find-package (string pkg-desig))))))
+                                         (find-package-case-insensitive pkg-desig))))
                           (if pkg
                               (setf *package* pkg)
                               (error "Package ~S not found during reading" pkg-desig))))))))))
@@ -434,22 +451,17 @@
                                :keep t :type "lisp")
       (unwind-protect
            (progn
-             (with-open-file (out tmp :direction :output :if-exists :supersede)
-               (let ((*print-readably* t)
-                     (*print-escape* t)
-                     (*print-pretty* nil)
-                     (*package* *package*))
-                 (dolist (form forms)
-                   (cl:prin1 form out)
-                   (terpri out)
-                   (when (consp form)
-                     (let ((op (first form)))
-                       (when (and (symbolp op)
-                                  (member (symbol-name op) '("IN-PACKAGE" "IN-PACKAGE*") :test #'string-equal))
-                         (let ((pkg-desig (second form)))
-                           (setf *package* (or (find-package pkg-desig)
-                                               (find-package (string pkg-desig))
-                                               *package*)))))))))
+             (let ((empty-pkg (make-package (gensym "DIALECT-EMIT-") :use nil)))
+               (unwind-protect
+                    (with-open-file (out tmp :direction :output :if-exists :supersede)
+                      (let ((*print-readably* t)
+                            (*print-escape* t)
+                            (*print-pretty* nil)
+                            (*package* empty-pkg))
+                        (dolist (form forms)
+                          (cl:prin1 form out)
+                          (terpri out))))
+                 (delete-package empty-pkg)))
              (let ((*readtable* (copy-readtable nil)))
                (apply #'cl:compile-file tmp :output-file output-file rest-args)))
         (uiop:delete-file-if-exists tmp)))))
@@ -653,7 +665,21 @@
 
 (defvar *struct-aliases* (make-hash-table :test 'equal)
   "Maps (package . struct-name) to the list of (dialect-sym fn setf-fn) tuples
-   installed by %ALIAS-STRUCT, used to detect and remove stale aliases on redefinition.")
+   installed by %ALIAS-STRUCT, used to detect and remove stale aliases on redefinition.
+   Entries for deleted packages are pruned on table updates.")
+
+(defun prune-dead-package-struct-aliases (table)
+  "Remove entries from struct aliases TABLE where the package has been deleted."
+  (let (dead-keys)
+    (maphash (lambda (k v)
+               (declare (ignore v))
+               (when (and (consp k)
+                          (packagep (car k))
+                          (null (package-name (car k))))
+                 (push k dead-keys)))
+             table)
+    (dolist (k dead-keys)
+      (remhash k table))))
 
 (defun %remove-stale-struct-alias (struct-name package entry)
   "Warn and remove stale alias ENTRY if its symbol still holds the recorded function."
@@ -709,6 +735,7 @@
         (unless (member (first old) new-syms :test #'eq)
           (%remove-stale-struct-alias struct-name package old)))
       (with-table-update (table *struct-aliases*)
+        (prune-dead-package-struct-aliases table)
         (setf (gethash key table) entries)))))
 
 (defmacro defstruct* (name-or-options &rest slots)
