@@ -1,4 +1,5 @@
 (defsystem "lisp-case"
+  :if-feature :sbcl
   :version "0.3.0"
   :author "arthur"
   :license "LLGPL"
@@ -13,6 +14,7 @@
   :in-order-to ((test-op (test-op "lisp-case/tests"))))
 
 (defsystem "lisp-case/tests"
+  :if-feature :sbcl
   :version "0.3.0"
   :author "arthur"
   :license "LLGPL"

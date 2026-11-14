@@ -147,7 +147,7 @@ Because `defstruct` is the only standard macro that synthesizes new symbols via 
 
 ## Status
 
-This is a working prototype; see [TODO.md](TODO.md) for the release checklist, open post-release items (standalone `bench/` scripts, external `el-fmt` audit, non-SBCL ports, Quicklisp submission), and `defstruct*` optimization notes.
+This is the 0.3.0 release; see [TODO.md](TODO.md) for post-release items (external `el-fmt` audit, non-SBCL ports, and optional paper writeup).
 
 * [x] Per-package case modes
 * [x] Eclector-based reader with escape preservation
