@@ -23,6 +23,7 @@
            #:repl
            #:install-repl-patch
            #:uninstall-repl-patch
+           #:*repl-read-function*
            #:install-simple-mode))
 
 (defpackage :lisp-case.loop-keywords
@@ -911,6 +912,19 @@
           sb-int:*repl-read-form-fun*
           nil)))
 
+(defvar *repl-read-function* nil
+  "NIL, or a function of one argument, the input stream, that reads one form
+   for the REPL patch in place of the plain dialect reader.  A dialect on
+   top of this one, such as Emacs Lisp with its own reader macros, sets it.")
+
+(defun repl-read (in)
+  "Read one form from IN for the REPL: with *REPL-READ-FUNCTION* if set,
+   otherwise with the dialect reader."
+  (if *repl-read-function*
+      (funcall *repl-read-function* in)
+      (with-dialect-reader
+        (eclector.reader:read in t nil))))
+
 (defun install-repl-patch ()
   "Optional, unofficial SBCL-only hook that configures SB-INT:*REPL-READ-FORM-FUN*
    to read forms using WITH-DIALECT-READER. Signals END-OF-FILE on EOF.
@@ -946,11 +960,8 @@
                            (funcall sb-int:*repl-prompt-fun* out)
                            (force-output out)))
                         (t
-                         (return
-                           (with-dialect-reader
-                             (eclector.reader:read in t nil))))))))
-                (with-dialect-reader
-                  (eclector.reader:read in t nil))))))
+                         (return (repl-read in)))))))
+                (repl-read in)))))
   t)
 
 (defun uninstall-repl-patch ()
