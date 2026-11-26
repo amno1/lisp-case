@@ -1264,14 +1264,97 @@
                                 '(#\a :|upper|))))
             (uiop:delete-file-if-exists fasl)
             (when (find-package :speed3-upper-test)
-              (delete-package :speed3-upper-test)))))))))
+              (delete-package :speed3-upper-test))))))
+
+    ;; U. Custom keyword constructor (:constructor %name) without lambda list:
+    ;;    cross-file FASL identity, compiler-macro/funcall/dynamic calls,
+    ;;    fresh-subprocess FASL loading, and compiler-macro slot-keyword refresh.
+    (when (find-package :ctor-fasl-test)
+      (delete-package :ctor-fasl-test))
+    (uiop:with-temporary-file (:pathname src-a :type "lisp")
+      (uiop:with-temporary-file (:pathname src-b :type "lisp")
+        (with-open-file (out src-a :direction :output :if-exists :supersede)
+          (write-line "(defpackage* :ctor-fasl-test (:use :cl :lisp-case) (:case-mode :dialect))" out)
+          (write-line "(in-package* :ctor-fasl-test)" out)
+          (write-line "(defstruct* (cf-node (:constructor %make-cf-node)) key val)" out)
+          (write-line "(defun make-cf-in-a (k v) (%make-cf-node :key k :val v))" out))
+        (with-open-file (out src-b :direction :output :if-exists :supersede)
+          (write-line "(in-package* :ctor-fasl-test)" out)
+          (write-line "(defun make-cf-in-b (k v) (%make-cf-node :key k :val v))" out)
+          (write-line "(defun make-cf-via-funcall (k v) (funcall #'%make-cf-node :KEY k :val v))" out)
+          (write-line "(defun make-cf-dynamic (k1 v1 k2 v2) (%make-cf-node k1 v1 k2 v2))" out))
+        (let ((fasl-a nil)
+              (fasl-b nil))
+          (unwind-protect
+               (progn
+                 (setf fasl-a (compile-file* src-a :verbose nil))
+                 (load* fasl-a)
+                 (setf fasl-b (compile-file* src-b :verbose nil))
+                 (load* fasl-b)
+                 (assert (equal (eval* "(let ((n1 (make-cf-in-a 1 2))
+                                              (n2 (make-cf-in-b 3 4))
+                                              (n3 (make-cf-via-funcall 5 6))
+                                              (n4 (make-cf-dynamic :KEY 7 :|val| 8)))
+                                          (list (cf-node-key n1) (cf-node-val n1)
+                                                (cf-node-key n2) (cf-node-val n2)
+                                                (cf-node-key n3) (cf-node-val n3)
+                                                (cf-node-key n4) (cf-node-val n4)))"
+                                       :package :ctor-fasl-test)
+                                '(1 2 3 4 5 6 7 8)))
+                 ;; Cross-process verification: load both FASLs in a fresh SBCL
+                 (let* ((ql-pkg (find-package :ql))
+                        (ql-home-sym (and ql-pkg (find-symbol "*QUICKLISP-HOME*" ql-pkg)))
+                        (ql-setup (and ql-home-sym (boundp ql-home-sym)
+                                       (merge-pathnames "setup.lisp" (symbol-value ql-home-sym))))
+                        (sys-dir (asdf:system-source-directory :lisp-case))
+                        (cmd (append (list "sbcl" "--non-interactive" "--no-userinit")
+                                     (when (and ql-setup (probe-file ql-setup))
+                                       (list "--load" (namestring ql-setup)))
+                                     (list "--eval" "(require :asdf)"
+                                           "--eval" (format nil "(push ~S asdf:*central-registry*)" (namestring sys-dir))
+                                           "--eval" "(asdf:load-system :lisp-case :verbose nil)"
+                                           "--eval" (format nil "(load ~S)" (namestring fasl-a))
+                                           "--eval" (format nil "(load ~S)" (namestring fasl-b))
+                                           "--eval" "(let ((n1 (funcall (find-symbol \"make-cf-in-a\" :ctor-fasl-test) 1 2))
+                                                           (n2 (funcall (find-symbol \"make-cf-in-b\" :ctor-fasl-test) 3 4))
+                                                           (n3 (funcall (find-symbol \"make-cf-via-funcall\" :ctor-fasl-test) 5 6))
+                                                           (n4 (funcall (find-symbol \"make-cf-dynamic\" :ctor-fasl-test) :KEY 7 :|val| 8))
+                                                           (k (find-symbol \"cf-node-key\" :ctor-fasl-test))
+                                                           (v (find-symbol \"cf-node-val\" :ctor-fasl-test)))
+                                                       (assert (equal (list (funcall k n1) (funcall v n1)) '(1 2)))
+                                                       (assert (equal (list (funcall k n2) (funcall v n2)) '(3 4)))
+                                                       (assert (equal (list (funcall k n3) (funcall v n3)) '(5 6)))
+                                                       (assert (equal (list (funcall k n4) (funcall v n4)) '(7 8))))"))))
+                   (multiple-value-bind (out err exit-code)
+                       (uiop:run-program cmd :output :string :error-output :string :ignore-error-status t)
+                     (assert (zerop exit-code) ()
+                             "Fresh SBCL failed on cross-file (:constructor %name) FASLs: ~A~%Output: ~A"
+                             err out)))
+                 ;; Refresh: re-aliasing with an added slot must replace the
+                 ;; compiler macro's slot-keywords (no stale COMPILER-MACRO-FUNCTION guard).
+                 (let* ((pkg (find-package :ctor-fasl-test))
+                        (d (find-symbol "%make-cf-node" pkg))
+                        (raw (lisp-case::raw-constructor-symbol
+                              pkg (find-symbol "cf-node" pkg) d))
+                        (expand (lambda ()
+                                  (funcall (compiler-macro-function d)
+                                           (list d :|EXTRA| 1) nil))))
+                   (assert (eq raw (first (funcall expand))))
+                   (assert (eq (second (funcall expand)) :|EXTRA|))
+                   (lisp-case::alias-constructor pkg d raw '(|key| |val| |extra|))
+                   (assert (eq (second (funcall expand)) :|extra|)
+                           () "alias-constructor did not refresh the compiler macro")))
+            (uiop:delete-file-if-exists fasl-a)
+            (uiop:delete-file-if-exists fasl-b)
+            (when (find-package :ctor-fasl-test)
+              (delete-package :ctor-fasl-test)))))))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
   (let ((saved-output-symbol (fdefinition 'sb-impl::output-symbol)))
     (unwind-protect
          (progn
-           (format t "Running lisp-case test suite (Sections A-T)...~%")
+           (format t "Running lisp-case test suite (Sections A-U)...~%")
            ;; First run: un-muffled so any unexpected warnings/conflicts surface
            (run-tests-suite)
            ;; Verify K: printer is unpatched after run
@@ -1295,7 +1378,7 @@
            (assert (null (sb-ext:package-local-nicknames (find-package :legacy-pkg)))
                    () "Package-local nicknames for LEGACY-PKG were not cleaned up on second run")
 
-           (format t "All dialect tests (A-T) passed successfully.~%")
+           (format t "All dialect tests (A-U) passed successfully.~%")
            t)
       ;; Restore caller's exact prior sb-impl::output-symbol fdefinition
       (sb-ext:without-package-locks
