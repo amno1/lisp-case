@@ -7,14 +7,14 @@ State: all pre-release blockers and pre-Quicklisp items are closed. What remains
 - [x] **Confirm `.github/workflows/ci.yml` exists** -- the changelog says it was added, verified at `.github/workflows/ci.yml` (SBCL 2.4.11 / 2.5.11 / 2.6.9, `asdf:test-system :lisp-case`).
 - [x] **Confirm `LICENSE` exists** -- LLGPL text verified in repo root, matching `:license "LLGPL"` in `lisp-case.asd`.
 - [x] **Confirm `bench/` is wired into `make bench`** -- verified `Makefile` runs both `bench/reader-cost.lisp` and `bench/defstruct-bench.lisp` via `make bench`.
-- [x] **Run `(asdf:test-system :lisp-case)` one final time on a clean SBCL 2.6.9** -- clean execution passed with zero warnings (`All dialect tests (A-T) passed successfully.`).
+- [x] **Run `(asdf:test-system :lisp-case)` one final time on a clean SBCL 2.6.9** -- clean execution passed with zero warnings (`All dialect tests (A-V) passed successfully.`).
 - [x] **Check git status for stray files** -- zero stray `.fasl`, backup, or temp files in tree.
 
 ## Release (0.3.0)
 
 - [x] **Tag `0.3.0`** -- `git tag -a 0.3.0 -m "0.3.0: per-package case modes, Eclector reader, SBCL printer hook, defstruct* full option set"`.
 - [x] Applied P0/P1/P2 fixes (see CHANGELOG 0.3.0); tests A-V pass.
-- [ ] **Push tag** -- `git push origin 0.3.0`.
+- [ ] **Push tags** -- `git push origin 0.3.0 v0.3.0`.
 - [ ] **Create GitHub release** -- title `0.3.0`, body copied from `CHANGELOG.md` `## [0.3.0]` section, attach nothing (Quicklisp resolves from the tag).
 - [ ] **Submit to Quicklisp** -- open a PR or issue on `quicklisp/quicklisp-projects` adding `lisp-case` with the repo URL, tag `0.3.0`, and notes: SBCL-only, Eclector floor `0.13.0`, LLGPL license.
 
@@ -23,7 +23,7 @@ State: all pre-release blockers and pre-Quicklisp items are closed. What remains
 - [ ] **CCL port** -- `ccl::write-pname` / `ccl::write-symbol`, `ccl:package-local-nicknames`, `:if-feature :ccl` dispatch in `lisp-case.asd` (sketched in "Porting notes"). Also audit `sb-kernel:find-defstruct-description` fallback and deleted-package detection (`ccl:package-name` on deleted packages) -- both are SBCL-specific in the current `defstruct*`.
 - [ ] **Re-verify against `el-fmt`'s `notes.py`** -- external repository; run `el-fmt` under `(speed 3)` with `lisp-case` loaded and confirm zero compiler notes on `defstruct*` forms. This is the real-world validation of the Section S/T zero-note tests.
 - [ ] **Evaluate `install-simple-mode` placement** -- decide whether the CL3 `:invert` trick stays in `lisp-case` or moves to `lisp-case/extras` / a standalone utility. The changelog records it as a deferred decision.
-- [ ] **Optional ELS tool-paper writeup** -- lexically scoped case policy, escape-preserving resolution (`interpret-token` + `escape-ranges`), printer hook, CLHS macro-synthesis audit (only `defstruct` synthesizes), portable ANSI FASLs, benchmarks. Sections A-T are already the evidence base.
+- [ ] **Optional ELS tool-paper writeup** -- lexically scoped case policy, escape-preserving resolution (`interpret-token` + `escape-ranges`), printer hook, CLHS macro-synthesis audit (only `defstruct` synthesizes), portable ANSI FASLs, benchmarks. Sections A-V are already the evidence base.
 
 ## Deferred / won't do (recorded in `CHANGELOG.md` "Tried and left out")
 

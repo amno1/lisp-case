@@ -47,7 +47,7 @@ To start an interactive dialect session:
 
 For users who prefer to patch SBCL's top-level REPL directly rather than running a sub-REPL, `(lisp-case:install-repl-patch)` and `(lisp-case:uninstall-repl-patch)` are provided as an **optional, unofficial SBCL-only** hook over `sb-int:*repl-read-form-fun*`. Because SBCL's internal REPL hooks are not part of any standard and may change across SBCL releases, neither hook is installed automatically at load time.
 
-Like standard ANSI `CL:LOAD`, `load*` dynamically binds `*package*` and `*readtable*` around file evaluation, so `in-package` forms within a loaded file take effect while evaluating that file without leaking into the caller's ambient session.
+Like standard ANSI `CL:LOAD`, `load*` evaluates dialect source files one form at a time and dynamically binds `*package*`, `*readtable*`, `*load-pathname*`, and `*load-truename*` around file evaluation, so `in-package` forms within a loaded file take effect while evaluating that file without leaking into the caller's ambient session.
 
 Note on `compile-file*` and `eval-when`: because `compile-file*` first reads the source file with `read-dialect-file-forms` (evaluating top-level `defpackage`/`defpackage*` and `in-package`/`in-package*` forms, including those inside `(eval-when (:compile-toplevel ...) ...)`, at read time so subsequent tokens read in the right package), and then passes the expanded forms to `cl:compile-file`, `:compile-toplevel` `eval-when` bodies run **at least twice** (once at read time, once at compile time, plus load/execution time if `:load-toplevel` or `:execute` are specified). For example, `(eval-when (:compile-toplevel) (defvar *x* (expensive-init)))` runs `expensive-init` at read time and compile time. Keep compile-time `eval-when` bodies idempotent. `:execute` / `eval` situations are not run at read time.
 
@@ -79,7 +79,7 @@ If we do all the case translation in the reader, the compiler only ever sees ord
 
 *\*\*Explicit package prefixes (`pkg:sym` and `pkg::sym`) enforce standard ANSI colon semantics in both `:legacy` and `:dialect` modes: single-colon `pkg:sym` requires an `:external` symbol (signaling an error on internal, unexported inherited, or missing symbols without interning or exporting anything), while double-colon `pkg::sym` accesses internal/inherited symbols and interns new symbols as `:internal`. Package designators in package qualifiers, `in-package*`, and `package-case-mode` are resolved case-insensitively (trying exact match, uppercase, and case-insensitive matching across package names and nicknames), so lowercase indicators like `cl-user:sym` or `mixedcasepkg:sym` resolve correctly to `COMMON-LISP-USER` or `MixedCasePkg` regardless of whether the keyword `:cl-user` was interned in lowercase or uppercase.*
 
-Lambda-list keywords (`&key`, `&optional`, `&rest`, etc.), standard `LOOP` macro keywords, and the `def*` macros resolve through the static lookup table; ordinary Common Lisp names (like `car` and `defun`) resolve through the inherited-legacy fallback for packages that `:use :cl`. Packages that do not `:use :cl` (e.g. `(:use)`) get ordinary case-preserving user symbols unless explicitly qualified (`cl:car`). Loop keywords are interned in a dedicated `LISP-CASE.LOOP-KEYWORDS` package (or resolved from `COMMON-LISP` if already standard CL symbols like `do`, `when`, `unless`, `if`) to avoid polluting the `COMMON-LISP` package. User names intern exactly as we write them. An explicitly escaped token (`|...|` or `\`) bypasses the resolver entirely and interns exactly. Dialect macros like `defpackage*` and `in-package*` resolve seamlessly through the resolver's inherited-symbol fallback when `(:use :lisp-case)` is present.
+Lambda-list keywords (`&key`, `&optional`, `&rest`, etc.), standard `LOOP` macro keywords, and the `def*` macros resolve through the static lookup table; ordinary Common Lisp names (like `car` and `defun`) resolve through the inherited-legacy fallback for packages that `:use :cl`. Packages that do not `:use :cl` (e.g. `(:use)`) get ordinary case-preserving user symbols unless explicitly qualified (`cl:car`). Loop keywords are interned in a dedicated `LISP-CASE.LOOP-KEYWORDS` package (or resolved from `COMMON-LISP` if already standard CL symbols like `do`, `when`, `unless`, `if`) to avoid polluting the `COMMON-LISP` package. User names intern exactly as we write them. In `:dialect` packages, an explicitly escaped token (`|...|` or `\`) bypasses the resolver and interns verbatim; in `:legacy` packages, partial escapes follow ANSI rules (preserving escaped characters while upcasing unescaped ones, e.g. `f\oo` -> `|FoO|`). Dialect macros like `defpackage*` and `in-package*` resolve seamlessly through the resolver's inherited-symbol fallback when `(:use :lisp-case)` is present.
 
 In a legacy package, the tokens `defpackage*` and `in-package*` (unqualified, unescaped) resolve through the registry to `LISP-CASE:DEFPACKAGE*` and `LISP-CASE:IN-PACKAGE*`. This makes the initial bootstrap in `CL-USER` work: `(in-package* :my-app)` enters the dialect world from a legacy default package. Every other lowercase token in a legacy package follows stock upcasing. Similarly, inside `with-standard-io-syntax`, `read-from-string*` still activates the Eclector dialect client, and because `with-standard-io-syntax` binds `*package*` to `CL-USER` (`:legacy`), unqualified tokens resolve in legacy mode unless an explicit `:package` argument is passed.
 
@@ -127,7 +127,7 @@ When active, dialect symbols print case-sensitively, preserving mixed-case packa
   age)
 
 (make-user-data :name "Alice" :age 30)
-;; => #S(USER-DATA :NAME "Alice" :AGE 30)
+;; => #S(|user-data| :|name| "Alice" :|age| 30)
 
 (user-data-name (make-user-data :name "Bob"))
 ;; => "Bob"
@@ -191,6 +191,7 @@ The architecture is deliberately split into a portable core and an implementatio
 * **SBCL-specific (`src/printer.lisp`, `defstruct*` slot introspection, and `install-repl-patch`):**
   * **Printer hook (`sb-impl::output-symbol`):** Intercepts symbol printing so dialect symbols print case-sensitively and standard CL symbols print in lowercase when in a `:dialect` package.
   * **Package-local nicknames (`sb-ext:package-local-nicknames`):** Used by the printer prefix generator to respect local package nicknames.
+  * **Table update mutex (`sb-thread:make-mutex`, `sb-thread:with-recursive-lock`):** Used by `with-table-update` in `src/lisp-case.lisp` for copy-on-write updates (easily replaced with Bordeaux Threads on other implementations).
   * **Structure slot introspection (`sb-kernel:find-defstruct-description`, `sb-int:info`):** Used by `defstruct*` to discover inherited slots for `(:include ...)` structures; a fallback to direct slot specifications is already built in.
   * **Top-level REPL hook (`sb-int:*repl-read-form-fun*`):** Used by the optional `(install-repl-patch)` / `(uninstall-repl-patch)` helpers. This internal hook is version-fragile and is not required when using the portable `(lisp-case:repl)`.
   * **Deleted package detection in `*struct-aliases*` (`(null (package-name pkg))`):** `prune-dead-package-struct-aliases` relies on SBCL's behavior where `(package-name pkg)` returns `NIL` once a package is deleted with `cl:delete-package`. Ports to other Common Lisp implementations should check their implementation's deleted-package predicate or naming convention.
@@ -210,7 +211,7 @@ The architecture is deliberately split into a portable core and an implementatio
     ```
 ## Performance
 
-Due to use of Eclector, the provided lisp-reader is ~3.5x ~ 7.5x slower than built-in SBCL reader. Measured against plain Eclector, the resolver adds ~2-4 ns/char; the 3.5x-7.5x figure is Eclector's own overhead vs SBCL's reader. If you want somewhat better performance,
+Due to use of Eclector, the provided lisp-reader is ~3.5x ~ 7.5x slower than built-in SBCL reader. Measured against plain Eclector via `make bench`, resolver overhead varies by token kind (lowest on escaped/user symbols and literals, higher on inherited CL symbols that perform an uppercase fallback lookup); the bulk of the 3.5x-7.5x figure is Eclector's own overhead vs SBCL's reader. If you want somewhat better performance,
 [my own fork](https://github.com/amno1/Eclector) of Eclector is slightly faster, somewhere ~2.5x ~ 3.5x slower than SBCL's.
 
 ## License

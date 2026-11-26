@@ -79,10 +79,10 @@
                                sample iters)
             (declare (ignore raw-time))
             (multiple-value-bind (res-time res-ns-char)
-                (bench-reader-fn (lambda (s)
-                                   (lisp-case:with-dialect-reader
-                                     (eclector.reader:read-from-string s)))
-                                 sample iters)
+                (lisp-case:with-dialect-reader
+                  (bench-reader-fn (lambda (s)
+                                     (eclector.reader:read-from-string s))
+                                   sample iters))
               (declare (ignore res-time))
               (multiple-value-bind (dia-time dia-ns-char)
                   (bench-reader-fn (lambda (s) (lisp-case:read-from-string* s))

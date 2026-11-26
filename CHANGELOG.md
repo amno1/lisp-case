@@ -2,15 +2,15 @@
 
 All notable changes to `lisp-case` are documented in this file.
 
-## [0.3.0] - 2026-11-13
+## [0.3.0] - 2026-11-26
 
 ### Changed
 - `*resolution-table*` and `*package-case-modes*` are copy-on-write: plain hash tables, writers copy under a lock and swap, readers take no mutex. `register-compatibility-package` copies once per package; the load-time keyword seeds publish one table each.
 - The reader skips the package-mode lookup for escaped, keyword, and uninterned tokens, where the mode was unused.
 - New `indicator-package` resolves a package indicator once per token; `resolve-dialect-symbol` takes the resolved package as an optional argument (was up to three `find-package` calls).
-- Package indicator resolution (`canonical-package-indicator`, `package-mode-for-indicator`, `indicator-package`, `package-case-mode`, `in-package*`, and `read-dialect-file-forms`) now uses `find-package-case-insensitive` to resolve case-mismatched and mixed-case package names and nicknames.
+- Package indicator resolution (`indicator-package`, `package-case-mode`, `in-package*`, `read-dialect-file-forms`, `read-from-string*`, `eval*`, and `register-compatibility-package`) now uses `find-package-case-insensitive` to resolve case-mismatched and mixed-case package names and nicknames.
 - `compile-file*` prints intermediate forms under a fresh, empty package (`:use nil`), producing fully package-qualified, self-contained output independent of ambient `*package*` state during compilation.
-- `*struct-aliases*` automatically prunes entries for deleted packages on table updates.
+- `*struct-aliases*` and `*package-case-modes*` automatically prune entries for deleted packages on table updates.
 - The legacy-path check for `defpackage*`/`in-package*` first tests for `*`, which both names contain.
 - `package-case-mode` skips `find-package` when given a package; the printer downcases a name once; the explicit-package branch of `resolve-dialect-symbol` computes the package mode once.
 - Measured effect on `bench/reader-cost.lisp` (el-fmt): extra cost over plain Eclector for CL symbols 27 -> 17 ns/char, escaped symbols 5 -> 1.6, package-qualified 12.6 -> 7.8; strings and numbers unchanged.
@@ -28,17 +28,18 @@ All notable changes to `lisp-case` are documented in this file.
 - Extended `read-dialect-file-forms` to recognize and process `defpackage*` and `in-package*` within compile-time `eval-when` forms.
 - Replaced non-standard `(:documentation ...)` clause in `defpackage` with standard `(setf (documentation ...))` for `lisp-case.loop-keywords`.
 - Hardened `repl` reader error handling with `clear-input` recovery.
-- Added `check-printer-internals` guard on `sb-impl::output-symbol`, GitHub Actions CI workflow (`.github/workflows/ci.yml`), `TODO.md`, and expanded tests in Sections D, F, G, J, R, S, and T.
-
+- Added `check-printer-internals` guard on `sb-impl::output-symbol`, GitHub Actions CI workflow (`.github/workflows/ci.yml`), `TODO.md`, and expanded tests in Sections D, F, G, J, R, S, T, U, and V.
+- Fixed 1-arg `(:constructor %name)` without a lambda list across compiled FASLs by generating deterministic interned raw constructors in `:lisp-case.raw-constructors` (`raw-constructor-symbol`) and refreshing `%constructor-compiler-macro` in `alias-constructor`.
 - `compile-file*` bypasses the printer patch while emitting the intermediate file (`*bypass-printer-patch*`), and readable output escapes lowercase package prefixes (`|MixedCasePkg|::|bar|`).
-- `load*` reads and evaluates one form at a time (no double evaluation of `defpackage*` / `eval-when`, no `*package*` leakage) and binds `*load-pathname*` / `*load-truename*`.
-- Partial escapes are honoured (`f\oo`, `:f\oo`, `#:f\oo` in `:legacy` packages) and `|CL|:car` resolves `car` normally; removed dead `package-mode-for-indicator`.
+- `load*` reads and evaluates one form at a time (no double evaluation of `defpackage*` / `eval-when`, no `*package*` leakage), normalizes `cl:in-package` at top level and inside `eval-when`, honors `:if-does-not-exist`, and binds `*load-pathname*` / `*load-truename*`.
+- `with-dialect-reader` no longer binds `cl:*readtable*` to `:preserve`, and `repl`, `load*`, and `read-dialect-file-forms` scope `with-dialect-reader` strictly around reading rather than evaluation or printing.
+- Partial escapes (`f\oo`, `:f\oo`, `#:f\oo` in `:legacy` packages), zero-length escapes (`c||ar`), and escaped package prefixes (`|CL|:car`) are handled accurately; removed dead `package-mode-for-indicator` and `canonical-package-indicator`.
 - Printer: a `:dialect` package that shadows a lowercase name (`|car|`, `defstruct*`) now prints `COMMON-LISP:car` / `COMMON-LISP:defstruct`; empty, all-dot, numeric-looking and `#`-containing names are escaped; fewer lookups and a bit-table for identifier characters.
-- `defstruct*`: slots differing only in case (`x`, `X`) no longer alias onto each other, redefinition refreshes aliases the struct owns (user-replaced functions are left alone), leading docstrings are supported, constructor keywords prefer an exact slot match, and odd-length keyword lists signal an error.
+- `defstruct*`: slots differing only in case (`x`, `X`) no longer alias onto each other, redefinition refreshes aliases the struct owns (user-replaced functions are preserved across repeated redefinitions), leading docstrings are supported, constructor keywords prefer an exact slot match, and odd-length keyword lists signal an error.
 - `(setf package-case-mode)` rejects unknown packages; `make-dialect-client` is defined; `require-package` is used by `read-from-string*`, `eval*` and `register-compatibility-package`.
 - `read-dialect-file-forms` matches `defpackage` / `in-package` / `eval-when` by symbol identity and normalizes `cl:in-package` designators to the canonical package name.
-- Single-pass `scan-symbol-case` replaces `notany` in the reader; one scan in `find-package-case-insensitive`.
-- Benchmarks: resolver-only column, constructor warmup, custom `(:constructor ...)` case.
+- Single-pass ASCII-fast `scan-symbol-case` and early `find-symbol` fast path in `resolve-dialect-symbol`; single scan in `find-package-case-insensitive`.
+- Benchmarks: resolver-only column (binding `with-dialect-reader` outside the loop), constructor warmup, custom `(:constructor ...)` case.
 
 ### Tried and left out
 - Table-first lookup (register `COMMON-LISP` externals and consult the table before `find-symbol`): changes how `car` resolves in shadowing packages and in packages that do not `:use :cl`, and a plain reorder of the lookups lets an inherited legacy symbol beat a registered override (`defstruct` -> `defstruct*`).

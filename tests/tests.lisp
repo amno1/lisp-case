@@ -1406,6 +1406,14 @@
     (assert (string= (symbol-name (read-from-string* "#:f\\oo" :package :legacy-pkg)) "FoO"))
     (assert (string= (symbol-name (read-from-string* "#:|x|" :package :legacy-pkg)) "x"))
     (assert (eq (read-from-string* "|CL|:car" :package :my-app) 'cl:car))
+    (when (find-package :c-escape-test) (delete-package :c-escape-test))
+    (defpackage* :c-escape-test (:use :cl :lisp-case) (:case-mode :dialect))
+    (unwind-protect
+         (let ((s (read-from-string* "c||ar" :package :c-escape-test)))
+           (assert (eq (symbol-package s) (find-package :c-escape-test)))
+           (assert (string= (symbol-name s) "car")))
+      (when (find-package :c-escape-test) (delete-package :c-escape-test)))
+    (assert (eq (read-from-string* "c||ar" :package :legacy-pkg) 'cl:car))
 
     ;; V4. Printer round trips: shadowed lowercase CL symbol, CL:DEFSTRUCT, edge tokens
     (when (find-package :shadow-print-test) (delete-package :shadow-print-test))
@@ -1443,12 +1451,14 @@
                                     (list (case-clash-x o) (case-clash-X o) (read-both-clash o)))"
                                  :package pkg)
                           '(1 2 (1 2))))
-           (assert (equal (funcall (compile nil '(lambda ()
-                                                  (let ((o (funcall (intern "make-case-clash" :struct-edge-test)
-                                                                    :|x| 3 :|X| 4)))
-                                                    (list (funcall (intern "case-clash-x" :struct-edge-test) o)
-                                                          (funcall (intern "case-clash-X" :struct-edge-test) o))))))
-                          '(3 4)))
+           ;; Compiled direct calls exercise %constructor-compiler-macro and accessors
+           (let ((ctor (find-symbol "make-case-clash" pkg))
+                 (acc-low (find-symbol "case-clash-x" pkg))
+                 (acc-up (find-symbol "case-clash-X" pkg)))
+             (assert (equal (funcall (compile nil `(lambda ()
+                                                     (let ((o (,ctor :|x| 3 :|X| 4)))
+                                                       (list (,acc-low o) (,acc-up o))))))
+                            '(3 4))))
            ;; Redefining a (:type vector) struct with swapped slots refreshes aliases
            (eval* "(defstruct* (swap-vec (:type vector)) |First| |Second|)" :package pkg)
            (assert (equal (eval* "(let ((v (make-swap-vec :first 10 :second 20)))
@@ -1461,6 +1471,19 @@
                                     (list (funcall #'swap-vec-first v) (funcall #'swap-vec-second v)))"
                                  :package pkg)
                           '(10 20)))
+           ;; User-replaced alias functions are preserved across repeated redefinitions
+           (eval* "(defstruct* (user-fn-rec (:type vector)) |Val|)" :package pkg)
+           (handler-bind ((warning #'muffle-warning))
+             (eval* "(defun user-fn-rec-val (o) (declare (ignore o)) :user-fn)" :package pkg))
+           (handler-bind ((warning #'muffle-warning))
+             (eval* "(defstruct* (user-fn-rec (:type vector)) |Val|)" :package pkg))
+           (assert (eq (eval* "(funcall #'user-fn-rec-val (make-user-fn-rec :val 1))" :package pkg)
+                       :|user-fn|))
+           (handler-bind ((warning #'muffle-warning))
+             (eval* "(defstruct* (user-fn-rec (:type vector)) |Other|)" :package pkg))
+           (assert (fboundp (find-symbol "user-fn-rec-val" pkg)))
+           (assert (eq (eval* "(funcall #'user-fn-rec-val nil)" :package pkg)
+                       :|user-fn|))
            ;; Docstring with :default-initargs
            (eval* "(defstruct* (doc-s (:default-initargs :x 1)) \"A doc.\" x)" :package pkg)
            (assert (= (eval* "(doc-s-x (make-doc-s))" :package pkg) 1))
@@ -1490,7 +1513,45 @@
                (assert (= (length forms) 1))
                (assert (eq (first (first forms)) (find-symbol "in-package" :bare-form-test)))
                (assert (eq *package* (find-package :bare-form-test))))))
-      (when (find-package :bare-form-test) (delete-package :bare-form-test))))))
+      (when (find-package :bare-form-test) (delete-package :bare-form-test)))
+
+    ;; V9. with-dialect-reader leaves CL:*READTABLE* untouched during eval in load* and repl;
+    ;;     load* honors :if-does-not-exist nil and eval-when in-package normalization.
+    (assert (null (load* (merge-pathnames "definitely-missing-lisp-case-file.lisp"
+                                          (uiop:temporary-directory))
+                         :if-does-not-exist nil)))
+    (uiop:with-temporary-file (:pathname src :type "lisp")
+      (with-open-file (out src :direction :output :if-exists :supersede)
+        (write-line "(eval-when (:compile-toplevel :load-toplevel :execute) (in-package :mixedcasepkg))" out)
+        (write-line "(defparameter *rt-case-seen* (readtable-case *readtable*))" out)
+        (write-line "(defparameter *cl-read-car* (cl:read-from-string \"car\"))" out))
+      (let ((*package* (find-package :legacy-pkg)))
+        (assert (load* src))
+        (assert (eq (symbol-value (find-symbol "*rt-case-seen*" "MixedCasePkg")) :upcase))
+        (assert (eq (symbol-value (find-symbol "*cl-read-car*" "MixedCasePkg")) 'cl:car))))
+    (with-input-from-string (in "(list (readtable-case *readtable*) (eq (cl:read-from-string \"car\") 'cl:car))")
+      (let ((out (make-string-output-stream)))
+        (let ((*package* (find-package :my-app)))
+          (lisp-case:repl :in in :out out :install-printer nil))
+        (assert (search "(:UPCASE T)" (get-output-stream-string out)))))
+
+    ;; V10. *package-case-modes* prunes deleted packages on updates
+    (let ((temp-pkg (make-package (gensym "TEMP-MODE-PKG-") :use nil)))
+      (unwind-protect
+           (progn
+             (setf (package-case-mode temp-pkg) :dialect)
+             (assert (eq (gethash temp-pkg lisp-case:*package-case-modes*) :dialect))
+             (delete-package temp-pkg)
+             (setf (package-case-mode :my-app) :dialect)
+             (let ((dead-count 0))
+               (maphash (lambda (pkg mode)
+                          (declare (ignore mode))
+                          (when (and (packagep pkg) (null (package-name pkg)))
+                            (incf dead-count)))
+                        lisp-case:*package-case-modes*)
+               (assert (zerop dead-count))))
+        (when (and (packagep temp-pkg) (package-name temp-pkg))
+          (delete-package temp-pkg)))))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
