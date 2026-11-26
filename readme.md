@@ -6,7 +6,7 @@ Welcome to `lisp-case` - a cold case worth reopening!
 
 Puns aside, lisp-case provides a case-sensitive and case-preserving dialect of Common Lisp that operates entirely at the lexical boundary, and is backwards-compatible with the existing Common Lisp code. 
 
-It means `foo`, `Foo`, and `FOO` are three different symbols in this dialect. It is possible to control the scope per package, and the case-sensitivness can be turned off/on. Whether it is bo
+It means `foo`, `Foo`, and `FOO` are three different symbols in this dialect. Case sensitivity is controlled per package: `:dialect` packages are case-sensitive, while `:legacy` packages (the default) keep standard behaviour.
 
 The architecture is split in two: an implementation independent reader built on top of Eclector, and an implementation-specific printer patch. Unfortunately, it is impossible to achieve true WYSIWYG case-sensitivity without poking into printer internals, at least we can do it entirely from an external package, so we don't need to fork the Lisp implementation. This package provides an implementation for SBCL, but I would be happy if someone would like to try it in other implementations. 
 
@@ -31,7 +31,7 @@ To be as least intrusive as possible, the legacy is the default mode, i.e. every
 The WYSIWYG printing guarantee is provided by `prin1` (and `print`, `format ~S`), which outputs lowercase for standard CL symbols in dialect mode (`car` rather than `CAR`) and escaped exact case for dialect symbols (`|foo|`, `|Foo|`). In accordance with ANSI CL 22.1.3.3.2, `princ` (and `format ~A`) outputs the characters of the symbol's `symbol-name` without package prefixes or vertical-bar delimiters (`CAR` for `cl:car`, `foo` for `|foo|`).
 
 Everything happens at read or print time, which means compiler is unaware and independent of case sensitivity. 
-Since we don't touch the compiler and compilation mode, implicitly FASL files stay portable. Compiled dialect code saves a standard ANSI FASL which can be loaded by ordinary Common Lisp reader and we can load ordinary FASL files, without any translation at load-time or special loader. Since we stay 100% backwards compatible at the source level it means we don't break external libraries. In other words, it means  Quicklisp keeps working as usual after we load this into our image. 
+Since we don't touch the compiler, FASL files remain standard ANSI FASLs with no special loader or load-time translation. Files containing only standard forms and functions load into a pristine image without `:lisp-case`; files that define `defstruct*` structures need `:lisp-case` at load time (`%alias-struct` and the `:lisp-case.raw-constructors` symbols). Legacy packages are untouched, so Quicklisp and external libraries keep working after `:lisp-case` is loaded.
 
 ## REPL Scope and Usage
 

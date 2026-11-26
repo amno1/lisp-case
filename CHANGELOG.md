@@ -30,6 +30,16 @@ All notable changes to `lisp-case` are documented in this file.
 - Hardened `repl` reader error handling with `clear-input` recovery.
 - Added `check-printer-internals` guard on `sb-impl::output-symbol`, GitHub Actions CI workflow (`.github/workflows/ci.yml`), `TODO.md`, and expanded tests in Sections D, F, G, J, R, S, and T.
 
+- `compile-file*` bypasses the printer patch while emitting the intermediate file (`*bypass-printer-patch*`), and readable output escapes lowercase package prefixes (`|MixedCasePkg|::|bar|`).
+- `load*` reads and evaluates one form at a time (no double evaluation of `defpackage*` / `eval-when`, no `*package*` leakage) and binds `*load-pathname*` / `*load-truename*`.
+- Partial escapes are honoured (`f\oo`, `:f\oo`, `#:f\oo` in `:legacy` packages) and `|CL|:car` resolves `car` normally; removed dead `package-mode-for-indicator`.
+- Printer: a `:dialect` package that shadows a lowercase name (`|car|`, `defstruct*`) now prints `COMMON-LISP:car` / `COMMON-LISP:defstruct`; empty, all-dot, numeric-looking and `#`-containing names are escaped; fewer lookups and a bit-table for identifier characters.
+- `defstruct*`: slots differing only in case (`x`, `X`) no longer alias onto each other, redefinition refreshes aliases the struct owns (user-replaced functions are left alone), leading docstrings are supported, constructor keywords prefer an exact slot match, and odd-length keyword lists signal an error.
+- `(setf package-case-mode)` rejects unknown packages; `make-dialect-client` is defined; `require-package` is used by `read-from-string*`, `eval*` and `register-compatibility-package`.
+- `read-dialect-file-forms` matches `defpackage` / `in-package` / `eval-when` by symbol identity and normalizes `cl:in-package` designators to the canonical package name.
+- Single-pass `scan-symbol-case` replaces `notany` in the reader; one scan in `find-package-case-insensitive`.
+- Benchmarks: resolver-only column, constructor warmup, custom `(:constructor ...)` case.
+
 ### Tried and left out
 - Table-first lookup (register `COMMON-LISP` externals and consult the table before `find-symbol`): changes how `car` resolves in shadowing packages and in packages that do not `:use :cl`, and a plain reorder of the lookups lets an inherited legacy symbol beat a registered override (`defstruct` -> `defstruct*`).
 - A stack-allocated upcase buffer for keyword lookup: no measurable change (about 7.3 ns/char either way).

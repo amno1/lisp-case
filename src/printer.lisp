@@ -30,100 +30,146 @@
            (write-char char stream))
   (write-char #\| stream))
 
+(defparameter *ascii-identifier-char-table*
+  (let ((table (make-array 128 :element-type 'bit :initial-element 0)))
+    (dotimes (code 128 table)
+      (let ((ch (code-char code)))
+        (when (and (graphic-char-p ch)
+                   (not (member ch '(#\: #\Space #\| #\\ #\Tab #\Newline
+                                     #\" #\; #\( #\) #\' #\` #\, #\#))))
+          (setf (sbit table code) 1))))))
+
+(declaim (inline graphic-identifier-char-p))
 (defun graphic-identifier-char-p (char)
-  (and (graphic-char-p char)
-       (not (member char '(#\: #\Space #\| #\\ #\Tab #\Newline #\" #\; #\( #\) #\' #\` #\,)))))
+  (let ((code (char-code char)))
+    (if (< code 128)
+        (= 1 (sbit (the (simple-bit-vector 128) *ascii-identifier-char-table*) code))
+        (graphic-char-p char))))
+
+(defun potential-number-p (name &optional (base *read-base*))
+  "Conservative CLHS 2.3.1.1 potential-number check for NAME."
+  (declare (type string name))
+  (let ((len (length name)))
+    (when (zerop len)
+      (return-from potential-number-p nil))
+    (let ((first (char name 0))
+          (last (char name (1- len)))
+          (has-digit nil))
+      (unless (or (digit-char-p first base)
+                  (member first '(#\+ #\- #\. #\^ #\_)))
+        (return-from potential-number-p nil))
+      (when (or (char= last #\+) (char= last #\-))
+        (return-from potential-number-p nil))
+      (dotimes (i len has-digit)
+        (let ((c (char name i)))
+          (cond
+            ((digit-char-p c base)
+             (setf has-digit t))
+            ((member c '(#\+ #\- #\/ #\. #\^ #\_
+                         #\d #\D #\e #\E #\f #\F #\l #\L #\s #\S)))
+            (t
+             (return-from potential-number-p nil))))))))
+
+(defun plain-dialect-token-p (name)
+  "True if NAME can be printed without vertical-bar escapes (ignoring case)."
+  (declare (type string name))
+  (let ((len (length name))
+        (all-dots t))
+    (and (plusp len)
+         (dotimes (i len t)
+           (let ((c (char name i)))
+             (unless (graphic-identifier-char-p c)
+               (return nil))
+             (unless (char= c #\.)
+               (setf all-dots nil))))
+         (not all-dots)
+         (not (potential-number-p name)))))
 
 (defun output-package-prefix-name (prefix stream)
-  "Output PREFIX string, preserving exact case, escaping if needed."
+  "Output PREFIX string, preserving exact case, escaping if needed.
+   When printing readably, a prefix with lowercase letters is escaped so a
+   standard reader finds the package."
   (declare (type string prefix))
-  (if (every #'graphic-identifier-char-p prefix)
+  (if (and (plusp (length prefix))
+           (every #'graphic-identifier-char-p prefix)
+           (not (and *print-readably* (some #'lower-case-p prefix))))
       (write-string prefix stream)
       (output-escaped-token prefix stream)))
 
 (defun print-dialect-symbol-full (symbol sym-pkg stream)
   "Prints a dialect symbol, reconstructing ANSI package prefix and escape rules."
   (let* ((name (symbol-name symbol))
-         (down (string-downcase name))
-         (current *package*)
          (readably *print-readably*)
          (escape (or *print-escape* readably)))
-    (multiple-value-bind (reg-sym reg-present-p)
-        (gethash down *resolution-table*)
-
-      ;; 1. Prefix Generation (only if escaping is enabled)
-      (when escape
-        (cond
-          ;; Uninterned symbols
-          ((null sym-pkg)
-           (when (or *print-gensym* readably)
-             (write-string "#:" stream)))
-
-          ;; Keywords
-          ((eq sym-pkg (find-package :keyword))
-           (write-char #\: stream))
-
-          ;; Current package -> no prefix
-          ((eq sym-pkg current)
-           nil)
-
-          ;; Check if symbol is accessible in current package
-          (t
-           (multiple-value-bind (found status) (find-symbol name current)
-             (unless (and status (eq found symbol))
-               ;; Symbol is not accessible in current package -> print prefix
-               (let* ((nicknames (sb-ext:package-local-nicknames current))
-                      (pair (find (find-package sym-pkg)
-                                  nicknames
-                                  :key (lambda (p)
-                                         (let ((target (cdr p)))
-                                           (if (packagep target) target
-                                               (find-package target))))
-                                  :test #'eq))
-                      (prefix (if pair (car pair) (package-name sym-pkg))))
-                 (output-package-prefix-name prefix stream)
-                 (multiple-value-bind (home-found home-status) (find-symbol name sym-pkg)
-                   (declare (ignore home-found))
-                   (if (eq home-status :external)
-                       (write-char #\: stream)
-                       (write-string "::" stream)))))))))
-
-      ;; 2. Name Generation
-      (cond
-        ;; If escaping is disabled (*print-escape* is nil, like in princ):
-        ;; ANSI 22.1.3.3.2: write only the characters of the name, no prefix, no escapes.
-        ((not escape)
-         (write-string name stream))
-
-        ;; Keyword
-        ((eq sym-pkg (find-package :keyword))
-         (cond
-           ;; Standard uppercase keyword without special characters -> print as :NAME
-           ((and (notany #'lower-case-p name)
-                 (every #'graphic-identifier-char-p name))
-            (write-string name stream))
-           ;; Dialect keyword or special characters -> print escaped :|foo|
-           (t
-            (output-escaped-token name stream))))
-
-        ;; Uninterned symbol read in a dialect *package*: the reader keeps
-        ;; unescaped names verbatim, so print an uppercase name verbatim.
-        ((and (null sym-pkg)
-              (eq (package-case-mode current) :dialect)
-              (notany #'lower-case-p name)
-              (every #'graphic-identifier-char-p name))
-         (write-string name stream))
-
-        ;; Registered CL or legacy symbol: print in lowercase (e.g., 'car', 'nil')
-        ((or (and reg-present-p (eq reg-sym symbol))
-             (and (eq (package-case-mode sym-pkg) :legacy)
-                  (notany #'lower-case-p name)
-                  (every #'graphic-identifier-char-p name)))
-         (write-string down stream))
-
-        ;; Otherwise it's a dialect user symbol: print escaped to preserve case
-        (t
-         (output-escaped-token name stream))))))
+    ;; ANSI 22.1.3.3.2: without escaping write only the characters of the name.
+    (unless escape
+      (write-string name stream)
+      (return-from print-dialect-symbol-full nil))
+    (let* ((current *package*)
+           (current-mode (gethash current *package-case-modes* :legacy)))
+      ;; Uninterned symbols (or symbols whose home package was deleted)
+      (when (or (null sym-pkg) (null (package-name sym-pkg)))
+        (when (or *print-gensym* readably)
+          (write-string "#:" stream))
+        ;; The dialect reader keeps unescaped names verbatim, so an uppercase
+        ;; plain name prints verbatim there.
+        (if (and (eq current-mode :dialect)
+                 (notany #'lower-case-p name)
+                 (plain-dialect-token-p name))
+            (write-string name stream)
+            (output-escaped-token name stream))
+        (return-from print-dialect-symbol-full nil))
+      ;; Keywords
+      (when (eq sym-pkg *keyword-package*)
+        (write-char #\: stream)
+        (if (and (notany #'lower-case-p name)
+                 (plain-dialect-token-p name))
+            (write-string name stream)
+            (output-escaped-token name stream))
+        (return-from print-dialect-symbol-full nil))
+      ;; Interned, non-keyword symbols
+      (let* ((sym-mode (if (eq sym-pkg current)
+                           current-mode
+                           (gethash sym-pkg *package-case-modes* :legacy)))
+             (down (string-downcase name)))
+        (multiple-value-bind (reg-sym reg-present-p)
+            (gethash down *resolution-table*)
+          (let* ((print-as-lowercase
+                   (and (plain-dialect-token-p name)
+                        (or (and reg-present-p (eq reg-sym symbol))
+                            (and (eq sym-mode :legacy)
+                                 (notany #'lower-case-p name)))))
+                 (need-prefix
+                   (and (not (eq sym-pkg current))
+                        (multiple-value-bind (found status) (find-symbol name current)
+                          (or (not (and status (eq found symbol)))
+                              ;; In a :dialect package, printing lowercase `down` must not
+                              ;; read back as a local lowercase symbol (my-app::|car|) or as
+                              ;; a different registered override (defstruct*).
+                              (and (eq current-mode :dialect)
+                                   print-as-lowercase
+                                   (or (multiple-value-bind (low low-status)
+                                           (find-symbol down current)
+                                         (and low-status (not (eq low symbol))))
+                                       (and reg-present-p (not (eq reg-sym symbol))))))))))
+            (when need-prefix
+              (let* ((nicknames (sb-ext:package-local-nicknames current))
+                     (pair (find sym-pkg nicknames
+                                 :key (lambda (p)
+                                        (let ((target (cdr p)))
+                                          (if (packagep target) target
+                                              (find-package target))))
+                                 :test #'eq))
+                     (prefix (if pair (car pair) (package-name sym-pkg))))
+                (output-package-prefix-name prefix stream)
+                (multiple-value-bind (home-found home-status) (find-symbol name sym-pkg)
+                  (declare (ignore home-found))
+                  (if (eq home-status :external)
+                      (write-char #\: stream)
+                      (write-string "::" stream)))))
+            (if print-as-lowercase
+                (write-string down stream)
+                (output-escaped-token name stream))))))))
 
 (defun check-printer-internals (&optional (symbol 'sb-impl::output-symbol))
   "Verify that SBCL's internal symbol printer hook SYMBOL is bound; signal a clear error otherwise."
@@ -136,20 +182,26 @@
 
 (defun lisp-case-output-symbol (symbol package stream)
   "Intercept SBCL's core symbol printer to apply lisp-case semantics."
-  (let* ((sym-pkg (or package (symbol-package symbol)))
-         (current-pkg *package*)
-         (current-mode (package-case-mode current-pkg))
-         (sym-mode (if sym-pkg (package-case-mode sym-pkg) :legacy)))
-    (if (and (eq current-mode :legacy) (eq sym-mode :legacy))
-        ;; Fast path: standard SBCL printer
-        (progn
-          (unless *original-output-symbol*
-            (error "Original SBCL printer function is unavailable on ~A ~A"
-                   (lisp-implementation-type)
-                   (lisp-implementation-version)))
-          (funcall *original-output-symbol* symbol package stream))
-        ;; Dialect path: either *package* is :dialect or symbol belongs to a :dialect package
-        (print-dialect-symbol-full symbol sym-pkg stream))))
+  (flet ((original ()
+           (unless *original-output-symbol*
+             (error "Original SBCL printer function is unavailable on ~A ~A"
+                    (lisp-implementation-type)
+                    (lisp-implementation-version)))
+           (funcall *original-output-symbol* symbol package stream)))
+    (declare (inline original))
+    (if *bypass-printer-patch*
+        (original)
+        (let* ((sym-pkg (or package (symbol-package symbol)))
+               (current-pkg *package*)
+               (current-mode (gethash current-pkg *package-case-modes* :legacy))
+               (sym-mode (cond ((null sym-pkg) :legacy)
+                               ((eq sym-pkg current-pkg) current-mode)
+                               (t (gethash sym-pkg *package-case-modes* :legacy)))))
+          (if (and (eq current-mode :legacy) (eq sym-mode :legacy))
+              ;; Fast path: standard SBCL printer
+              (original)
+              ;; Dialect path: either *package* is :dialect or symbol belongs to a :dialect package
+              (print-dialect-symbol-full symbol sym-pkg stream))))))
 
 (defun install-printer-patch ()
   "Hijack sb-impl::output-symbol with lisp-case printer semantics."

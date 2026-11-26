@@ -59,6 +59,10 @@
   (X 0 :type (signed-byte 32))
   (Y 0 :type (signed-byte 32)))
 
+(defstruct* (DIA-CUSTOM (:constructor make-dia-custom))
+  (X 0 :type (signed-byte 32))
+  (Y 0 :type (signed-byte 32)))
+
 (defun bench-dia-reads (p iters)
   (declare (type DIA-POINT p) (type fixnum iters))
   (let ((sum 0))
@@ -78,6 +82,12 @@
   (let ((sink nil))
     (dotimes (i iters sink)
       (setf sink (make-DIA-POINT :x 10 :y 20)))))
+
+(defun bench-dia-custom-ctors (iters)
+  (declare (type fixnum iters))
+  (let ((sink nil))
+    (dotimes (i iters sink)
+      (setf sink (make-dia-custom :x 10 :y 20)))))
 ")
     (dolist (form (lisp-case::read-dialect-file-forms s))
       (eval form))))
@@ -96,10 +106,13 @@
   (let* ((dia-pkg (find-package :struct-bench-dialect))
          (acc-sym (find-symbol "DIA-POINT-x" dia-pkg))
          (ctor-sym (find-symbol "make-DIA-POINT" dia-pkg))
+         (custom-ctor-sym (find-symbol "make-dia-custom" dia-pkg))
          (make-dia-fn (fdefinition ctor-sym))
          (bench-dia-reads-fn (fdefinition (find-symbol "bench-dia-reads" dia-pkg)))
          (bench-dia-writes-fn (fdefinition (find-symbol "bench-dia-writes" dia-pkg)))
-         (bench-dia-ctors-fn (fdefinition (find-symbol "bench-dia-ctors" dia-pkg))))
+         (bench-dia-ctors-fn (fdefinition (find-symbol "bench-dia-ctors" dia-pkg)))
+         (bench-dia-custom-ctors-fn
+           (fdefinition (find-symbol "bench-dia-custom-ctors" dia-pkg))))
 
     ;; Verify compiler macros are installed on dialect aliases
     (assert (compiler-macro-function acc-sym) ()
@@ -108,6 +121,8 @@
             "Expected compiler macro on dialect setter (setf ~S)" acc-sym)
     (assert (compiler-macro-function ctor-sym) ()
             "Expected compiler macro on dialect constructor ~S" ctor-sym)
+    (assert (compiler-macro-function custom-ctor-sym) ()
+            "Expected compiler macro on dialect custom constructor ~S" custom-ctor-sym)
 
     (format t "~%========================================================================~%")
     (format t "  LISP-CASE defstruct* vs CL:DEFSTRUCT Benchmark (speed 3, safety 0)~%")
@@ -125,6 +140,9 @@
       (funcall bench-dia-reads-fn dia-p 10000)
       (bench-cl-writes cl-p 10000)
       (funcall bench-dia-writes-fn dia-p 10000)
+      (bench-cl-ctors 10000)
+      (funcall bench-dia-ctors-fn 10000)
+      (funcall bench-dia-custom-ctors-fn 10000)
 
       ;; 1. Accessor Reads
       (sb-ext:gc :full t)
@@ -151,7 +169,14 @@
         (sb-ext:gc :full t)
         (multiple-value-bind (t-dia b-dia) (time-it (funcall bench-dia-ctors-fn ctor-iters))
           (format t "~32A ~12,4F s (~D B) ~12,4F s (~D B) ~8,2F~%"
-                  "Constructor (make-...)" t-cl b-cl t-dia b-dia (/ t-dia (max 1.0d-6 t-cl))))))
+                  "Constructor (make-...)" t-cl b-cl t-dia b-dia (/ t-dia (max 1.0d-6 t-cl))))
+        ;; 4. Custom keyword constructor
+        (sb-ext:gc :full t)
+        (multiple-value-bind (t-cust b-cust)
+            (time-it (funcall bench-dia-custom-ctors-fn ctor-iters))
+          (format t "~32A ~12,4F s (~D B) ~12,4F s (~D B) ~8,2F~%"
+                  "Custom kw ctor (:constructor)" t-cl b-cl t-cust b-cust
+                  (/ t-cust (max 1.0d-6 t-cl))))))
 
     (format t "========================================================================~%~%")
     (values)))

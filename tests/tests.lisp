@@ -1347,14 +1347,157 @@
             (uiop:delete-file-if-exists fasl-a)
             (uiop:delete-file-if-exists fasl-b)
             (when (find-package :ctor-fasl-test)
-              (delete-package :ctor-fasl-test)))))))))
+              (delete-package :ctor-fasl-test))))))
+
+    ;; =========================================================
+    ;; V. Regression suite: compile-file* with the printer patch active,
+    ;;    single-pass load*, partial escapes, printer shadowing and edge
+    ;;    tokens, defstruct* clashes/redefinition/docstrings, API guards.
+    ;; =========================================================
+
+    ;; V1. compile-file* in MixedCasePkg while the printer patch is installed
+    (unwind-protect
+         (progn
+           (install-printer-patch)
+           (uiop:with-temporary-file (:pathname src :type "lisp")
+             (with-open-file (out src :direction :output :if-exists :supersede)
+               (write-line "(in-package :mixedcasepkg)" out)
+               (write-line "(defun mc-add (a b) (+ a b))" out))
+             (let ((fasl (compile-file* src :verbose nil)))
+               (unwind-protect
+                    (progn
+                      (assert (probe-file fasl))
+                      (load* fasl)
+                      (assert (= (eval* "(mc-add 20 22)" :package "MixedCasePkg") 42)))
+                 (uiop:delete-file-if-exists fasl))))
+           ;; *print-readably* escapes lowercase package prefixes
+           (let ((*package* (find-package :legacy-pkg))
+                 (*print-readably* t))
+             (assert (string= (prin1-to-string (intern "bar" "MixedCasePkg"))
+                              "|MixedCasePkg|::|bar|"))))
+      (uninstall-printer-patch))
+
+    ;; V2. load* evaluates form by form, binds *load-pathname*/*load-truename*
+    (when (find-package :load-order-test) (delete-package :load-order-test))
+    (defpackage* :load-order-test (:use :cl :lisp-case) (:case-mode :dialect))
+    (unwind-protect
+         (uiop:with-temporary-file (:pathname src :type "lisp")
+           (with-open-file (out src :direction :output :if-exists :supersede)
+             (write-line "(defparameter *pre-pkg* (package-name *package*))" out)
+             (write-line "(in-package :load-order-test)" out)
+             (write-line "(defvar *ew-hits* 0)" out)
+             (write-line "(eval-when (:compile-toplevel :load-toplevel :execute) (incf *ew-hits*))" out)
+             (write-line "(defparameter *seen-load-path* *load-pathname*)" out)
+             (write-line "(defparameter *seen-load-true* *load-truename*)" out))
+           (let ((*package* (find-package :legacy-pkg)))
+             (load* src)
+             (assert (eq *package* (find-package :legacy-pkg)))
+             (assert (string= (symbol-value (find-symbol "*PRE-PKG*" :legacy-pkg)) "LEGACY-PKG"))
+             (assert (= (symbol-value (find-symbol "*ew-hits*" :load-order-test)) 1))
+             (assert (equal (symbol-value (find-symbol "*seen-load-path*" :load-order-test))
+                            (pathname src)))
+             (assert (equal (symbol-value (find-symbol "*seen-load-true*" :load-order-test))
+                            (truename src)))))
+      (when (find-package :load-order-test) (delete-package :load-order-test)))
+
+    ;; V3. Partial escapes and escaped package prefixes
+    (assert (string= (symbol-name (read-from-string* "f\\oo" :package :legacy-pkg)) "FoO"))
+    (assert (eq (read-from-string* ":f\\oo" :package :legacy-pkg) :|FoO|))
+    (assert (string= (symbol-name (read-from-string* "#:f\\oo" :package :legacy-pkg)) "FoO"))
+    (assert (string= (symbol-name (read-from-string* "#:|x|" :package :legacy-pkg)) "x"))
+    (assert (eq (read-from-string* "|CL|:car" :package :my-app) 'cl:car))
+
+    ;; V4. Printer round trips: shadowed lowercase CL symbol, CL:DEFSTRUCT, edge tokens
+    (when (find-package :shadow-print-test) (delete-package :shadow-print-test))
+    (defpackage* :shadow-print-test (:use :cl :lisp-case) (:case-mode :dialect))
+    (unwind-protect
+         (progn
+           (install-printer-patch)
+           (let* ((pkg (find-package :shadow-print-test))
+                  (*package* pkg))
+             (intern "car" pkg)
+             (assert (eq (read-from-string* (prin1-to-string 'cl:car) :package pkg) 'cl:car))
+             (assert (eq (read-from-string* (prin1-to-string 'cl:defstruct) :package pkg)
+                         'cl:defstruct))
+             (dolist (sym (list :|123| :|.| :|#a|
+                                (intern "123" pkg) (intern "." pkg) (intern "#a" pkg)
+                                (make-symbol "123") (make-symbol ".")))
+               (let ((rt (read-from-string* (prin1-to-string sym) :package pkg)))
+                 (if (null (symbol-package sym))
+                     (progn
+                       (assert (null (symbol-package rt)))
+                       (assert (string= (symbol-name rt) (symbol-name sym))))
+                     (assert (eq rt sym)))))))
+      (uninstall-printer-patch)
+      (when (find-package :shadow-print-test) (delete-package :shadow-print-test)))
+
+    ;; V5. defstruct*: case-colliding slots, redefinition refresh, docstrings, odd args
+    (when (find-package :struct-edge-test) (delete-package :struct-edge-test))
+    (defpackage* :struct-edge-test (:use :cl :lisp-case) (:case-mode :dialect))
+    (unwind-protect
+         (let ((pkg (find-package :struct-edge-test)))
+           (eval* "(defstruct* case-clash x X)" :package pkg)
+           (eval* "(defun read-both-clash (o) (list (case-clash-x o) (case-clash-X o)))"
+                  :package pkg)
+           (assert (equal (eval* "(let ((o (make-case-clash :|x| 1 :|X| 2)))
+                                    (list (case-clash-x o) (case-clash-X o) (read-both-clash o)))"
+                                 :package pkg)
+                          '(1 2 (1 2))))
+           (assert (equal (funcall (compile nil '(lambda ()
+                                                  (let ((o (funcall (intern "make-case-clash" :struct-edge-test)
+                                                                    :|x| 3 :|X| 4)))
+                                                    (list (funcall (intern "case-clash-x" :struct-edge-test) o)
+                                                          (funcall (intern "case-clash-X" :struct-edge-test) o))))))
+                          '(3 4)))
+           ;; Redefining a (:type vector) struct with swapped slots refreshes aliases
+           (eval* "(defstruct* (swap-vec (:type vector)) |First| |Second|)" :package pkg)
+           (assert (equal (eval* "(let ((v (make-swap-vec :first 10 :second 20)))
+                                    (list (swap-vec-first v) (swap-vec-second v)))"
+                                 :package pkg)
+                          '(10 20)))
+           (handler-bind ((warning #'muffle-warning))
+             (eval* "(defstruct* (swap-vec (:type vector)) |Second| |First|)" :package pkg))
+           (assert (equal (eval* "(let ((v (make-swap-vec :first 10 :second 20)))
+                                    (list (funcall #'swap-vec-first v) (funcall #'swap-vec-second v)))"
+                                 :package pkg)
+                          '(10 20)))
+           ;; Docstring with :default-initargs
+           (eval* "(defstruct* (doc-s (:default-initargs :x 1)) \"A doc.\" x)" :package pkg)
+           (assert (= (eval* "(doc-s-x (make-doc-s))" :package pkg) 1))
+           ;; Odd keyword list signals an error rather than fabricating NIL
+           (assert (eq (handler-case (eval* "(funcall #'make-doc-s :x)" :package pkg)
+                         (error () :errored))
+                       :errored)))
+      (when (find-package :struct-edge-test) (delete-package :struct-edge-test)))
+
+    ;; V6. (setf package-case-mode) rejects unknown packages
+    (assert (eq (handler-case (setf (package-case-mode :non-existent-mode-pkg-xyz) :dialect)
+                  (error () :errored))
+                :errored))
+    (assert (eq (package-case-mode :non-existent-mode-pkg-xyz) :legacy))
+    (assert (eq (package-case-mode nil) :legacy))
+
+    ;; V7. make-dialect-client
+    (assert (typep (make-dialect-client) 'dialect-client))
+
+    ;; V8. read-dialect-file-forms matches operators by identity
+    (when (find-package :bare-form-test) (delete-package :bare-form-test))
+    (defpackage* :bare-form-test (:use) (:case-mode :dialect))
+    (unwind-protect
+         (let ((*package* (find-package :bare-form-test)))
+           (with-input-from-string (s "(in-package :not-a-package-at-all 1 2 3)")
+             (let ((forms (lisp-case::read-dialect-file-forms s)))
+               (assert (= (length forms) 1))
+               (assert (eq (first (first forms)) (find-symbol "in-package" :bare-form-test)))
+               (assert (eq *package* (find-package :bare-form-test))))))
+      (when (find-package :bare-form-test) (delete-package :bare-form-test))))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
   (let ((saved-output-symbol (fdefinition 'sb-impl::output-symbol)))
     (unwind-protect
          (progn
-           (format t "Running lisp-case test suite (Sections A-U)...~%")
+           (format t "Running lisp-case test suite (Sections A-V)...~%")
            ;; First run: un-muffled so any unexpected warnings/conflicts surface
            (run-tests-suite)
            ;; Verify K: printer is unpatched after run
@@ -1378,7 +1521,7 @@
            (assert (null (sb-ext:package-local-nicknames (find-package :legacy-pkg)))
                    () "Package-local nicknames for LEGACY-PKG were not cleaned up on second run")
 
-           (format t "All dialect tests (A-U) passed successfully.~%")
+           (format t "All dialect tests (A-V) passed successfully.~%")
            t)
       ;; Restore caller's exact prior sb-impl::output-symbol fdefinition
       (sb-ext:without-package-locks

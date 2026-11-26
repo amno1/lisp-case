@@ -64,8 +64,8 @@
   (format t "  LISP-CASE Reader Cost Benchmark (Eclector vs Dialect Reader)~%")
   (format t "  Iterations per sample: ~D~%" iters)
   (format t "========================================================================~%")
-  (format t "~30A ~8A ~16A ~16A ~10A~%"
-          "Category / Sample" "Chars" "Eclector(ns/ch)" "Dialect(ns/ch)" "Delta")
+  (format t "~28A ~5A ~10A ~10A ~8A ~10A ~8A~%"
+          "Category / Sample" "Chars" "Eclector" "Resolver" "Delta" "read-str*" "Delta")
   (format t "------------------------------------------------------------------------~%")
 
   (let ((*package* (find-package :reader-bench-dialect)))
@@ -78,13 +78,20 @@
               (bench-reader-fn (lambda (s) (eclector.reader:read-from-string s))
                                sample iters)
             (declare (ignore raw-time))
-            (multiple-value-bind (dia-time dia-ns-char)
-                (bench-reader-fn (lambda (s) (lisp-case:read-from-string* s :package :reader-bench-dialect))
+            (multiple-value-bind (res-time res-ns-char)
+                (bench-reader-fn (lambda (s)
+                                   (lisp-case:with-dialect-reader
+                                     (eclector.reader:read-from-string s)))
                                  sample iters)
-              (declare (ignore dia-time))
-              (let ((delta (- dia-ns-char raw-ns-char)))
-                (format t "  ~28S ~8D ~16,2F ~16,2F ~10,2@F~%"
-                        sample (length sample) raw-ns-char dia-ns-char delta))))))))
+              (declare (ignore res-time))
+              (multiple-value-bind (dia-time dia-ns-char)
+                  (bench-reader-fn (lambda (s) (lisp-case:read-from-string* s))
+                                   sample iters)
+                (declare (ignore dia-time))
+                (format t "  ~26S ~5D ~10,2F ~10,2F ~8,2@F ~10,2F ~8,2@F~%"
+                        sample (length sample) raw-ns-char
+                        res-ns-char (- res-ns-char raw-ns-char)
+                        dia-ns-char (- dia-ns-char raw-ns-char)))))))))
   (format t "========================================================================~%~%")
   (values))
 

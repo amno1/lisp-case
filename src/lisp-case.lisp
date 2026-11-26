@@ -49,6 +49,12 @@
 ;;; (A :SYNCHRONIZED table takes a mutex on every read.)
 (defvar *table-lock* (sb-thread:make-mutex :name "lisp-case tables"))
 
+(defvar *bypass-printer-patch* nil
+  "When true, LISP-CASE-OUTPUT-SYMBOL delegates directly to SBCL's stock printer.
+   Used by COMPILE-FILE* when emitting ANSI-readable temporary files.")
+
+(defparameter *keyword-package* (find-package :keyword))
+
 (defvar *package-case-modes* (make-hash-table :test 'eq))
 
 (defun copy-table (table)
@@ -74,21 +80,26 @@
      (let* ((name (string package-indicator)))
        (or (find-package package-indicator)
            (find-package (string-upcase name))
-           (find name (list-all-packages)
-                 :key #'package-name
-                 :test #'string-equal)
-           (find name (list-all-packages)
-                 :test (lambda (target pkg)
-                         (member target (package-nicknames pkg) :test #'string-equal))))))
+           (dolist (pkg (list-all-packages))
+             (when (or (string-equal name (package-name pkg))
+                       (member name (package-nicknames pkg) :test #'string-equal))
+               (return pkg))))))
     (t nil)))
 
+(defun require-package (package-indicator)
+  "Resolve PACKAGE-INDICATOR case-insensitively or signal an error."
+  (or (find-package-case-insensitive package-indicator)
+      (error "No package named ~S" package-indicator)))
+
 (defun package-case-mode (package)
-  (gethash (if (packagep package) package (find-package-case-insensitive package))
-           *package-case-modes* :legacy))
+  (let ((pkg (if (packagep package) package (find-package-case-insensitive package))))
+    (if pkg
+        (gethash pkg *package-case-modes* :legacy)
+        :legacy)))
 
 (defun (setf package-case-mode) (mode package)
   (check-type mode (member :legacy :dialect))
-  (let ((pkg (find-package-case-insensitive package)))
+  (let ((pkg (require-package package)))
     (with-table-update (table *package-case-modes*)
       (setf (gethash pkg table) mode))))
 
@@ -128,7 +139,7 @@
 
 (defun register-compatibility-package (package-designator)
   "Make PACKAGE's external symbols reachable by lowercase spelling."
-  (let ((pkg (find-package package-designator)))
+  (let ((pkg (require-package package-designator)))
     (with-table-update (table *resolution-table*)
       (do-external-symbols (s pkg)
         (let* ((key (string-downcase (symbol-name s)))
@@ -142,7 +153,7 @@
 
 (defun unregister-compatibility-package (package-designator)
   "Remove entries from *RESOLUTION-TABLE* that resolve to external symbols of PACKAGE-DESIGNATOR."
-  (let ((pkg (find-package package-designator)))
+  (let ((pkg (find-package-case-insensitive package-designator)))
     (when pkg
       (with-table-update (table *resolution-table*)
         (do-external-symbols (s pkg)
@@ -179,7 +190,15 @@
 
 (defclass dialect-client () ())
 
-(defvar *dialect-client* (make-instance 'dialect-client))
+(defun make-dialect-client ()
+  "Return a fresh DIALECT-CLIENT instance."
+  (make-instance 'dialect-client))
+
+(defvar *dialect-client* (make-dialect-client))
+
+(defvar *current-token* nil
+  "Bound during INTERPRET-TOKEN to the raw token string, used to compute the
+   offset of the symbol name within package-qualified tokens.")
 
 (defvar *current-escape-ranges* nil
   "Bound during INTERPRET-TOKEN to carry ESCAPE-RANGES into INTERPRET-SYMBOL.
@@ -188,7 +207,8 @@
 
 (defmethod eclector.reader:interpret-token :around
     ((client dialect-client) input-stream token escape-ranges)
-  (let ((*current-escape-ranges* escape-ranges))
+  (let ((*current-token* token)
+        (*current-escape-ranges* escape-ranges))
     (call-next-method)))
 
 ;;; =============================================================
@@ -219,13 +239,40 @@
      (let ((pkg (find-package-case-insensitive indicator)))
        (if pkg (package-name pkg) indicator)))))
 
-(defun package-mode-for-indicator (package-indicator)
-  (cond
-    ((eq package-indicator :current) (package-case-mode *package*))
-    ((eq package-indicator :keyword) :legacy)
-    ((null package-indicator) (package-case-mode *package*))
-    (t (let ((pkg (find-package-case-insensitive package-indicator)))
-         (if pkg (package-case-mode pkg) :legacy)))))
+;; Escape ranges are indices into the whole token. INTERPRET-SYMBOL receives only
+;; the symbol-name part, so shift the ranges by the length of the package prefix.
+(defun symbol-escape-ranges (package-indicator symbol-name)
+  "The part of *CURRENT-ESCAPE-RANGES* that falls inside SYMBOL-NAME, as
+   (start . end) ranges relative to SYMBOL-NAME."
+  (let ((ranges *current-escape-ranges*))
+    (when ranges
+      (let ((offset (cond ((or (null package-indicator)
+                               (eq package-indicator :current))
+                           0)
+                          ((eq package-indicator :keyword) 1)
+                          ((stringp *current-token*)
+                           (max 0 (- (length *current-token*) (length symbol-name))))
+                          (t 0)))
+            (len (length symbol-name))
+            (shifted nil))
+        (dolist (r ranges (nreverse shifted))
+          (let ((start (max 0 (- (car r) offset)))
+                (end (min len (- (cdr r) offset))))
+            (when (< start end)
+              (push (cons start end) shifted))))))))
+
+(declaim (inline scan-symbol-case))
+(defun scan-symbol-case (string)
+  "Return (values has-upper has-lower) in a single pass over STRING."
+  (let ((has-upper nil)
+        (has-lower nil))
+    (dotimes (i (length string))
+      (let ((c (char string i)))
+        (cond ((upper-case-p c) (setf has-upper t))
+              ((lower-case-p c) (setf has-lower t)))
+        (when (and has-upper has-lower)
+          (return))))
+    (values has-upper has-lower)))
 
 ;;; =============================================================
 ;;; 5. Dialect resolver
@@ -234,7 +281,7 @@
 (defun indicator-package (package-indicator)
   "The package PACKAGE-INDICATOR designates, or NIL if there is none."
   (cond ((eq package-indicator :current) *package*)
-        ((eq package-indicator :keyword) (find-package :keyword))
+        ((eq package-indicator :keyword) *keyword-package*)
         ((null package-indicator) nil)
         (t (find-package-case-insensitive package-indicator))))
 
@@ -245,94 +292,111 @@
          (package (or resolved-package
                       (indicator-package package-indicator)
                       (error "No package named ~A" package-indicator))))
-    (cond
-      ;; All-lowercase / no uppercase:
-      ((notany #'upper-case-p symbol-name)
-       (cond
-         ;; Explicit package: standard ANSI colon semantics (single-colon requires :external;
-         ;; double-colon accesses internals or interns as :internal without exporting).
-         (explicit-p
-          (multiple-value-bind (s status) (find-symbol symbol-name package)
-            (cond
-              ((eq status :external) s)
-              (status
-               (if internp
-                   s
-                   (error "Symbol ~S is not external in ~A" s package)))
-              (t
-               (multiple-value-bind (up-s up-status) (find-symbol (string-upcase symbol-name) package)
+    (multiple-value-bind (has-upper has-lower) (scan-symbol-case symbol-name)
+      (cond
+        ;; No uppercase:
+        ((not has-upper)
+         (cond
+           ;; Explicit package: standard ANSI colon semantics (single-colon requires :external;
+           ;; double-colon accesses internals or interns as :internal without exporting).
+           (explicit-p
+            (multiple-value-bind (s status) (find-symbol symbol-name package)
+              (cond
+                ((eq status :external) s)
+                (status
+                 (if internp
+                     s
+                     (error "Symbol ~S is not external in ~A" s package)))
+                (t
+                 (multiple-value-bind (up-s up-status)
+                     (if has-lower
+                         (find-symbol (string-upcase symbol-name) package)
+                         (values nil nil))
+                   (cond
+                     ((and up-status
+                           (eq (package-case-mode (symbol-package up-s)) :legacy))
+                      (if (or internp (eq up-status :external))
+                          up-s
+                          (error "Symbol ~S is not external in ~A" up-s package)))
+                     (internp
+                      (intern symbol-name package))
+                     (t
+                      (error "Symbol ~A not found in ~A" symbol-name package))))))))
+           ;; Current package: find-symbol first, then table, then legacy uppercase fallback, then intern.
+           (t
+            (multiple-value-bind (s status) (find-symbol symbol-name package)
+              (if status
+                  s
+                  (multiple-value-bind (reg-sym reg-present-p)
+                      (gethash symbol-name *resolution-table*)
+                    (if reg-present-p
+                        reg-sym
+                        (multiple-value-bind (up-s up-status)
+                            (if has-lower
+                                (find-symbol (string-upcase symbol-name) package)
+                                (values nil nil))
+                          (if (and up-status
+                                   (eq (package-case-mode (symbol-package up-s)) :legacy))
+                              up-s
+                              (if internp
+                                  (intern symbol-name package)
+                                  (error "Symbol ~A not found in ~A" symbol-name package)))))))))))
+        ;; Mixed or uppercase: intern exactly if internp; otherwise require :external.
+        (t (if internp
+               (intern symbol-name package)
+               (multiple-value-bind (s status) (find-symbol symbol-name package)
                  (cond
-                   ((and up-status
-                         (eq (package-case-mode (symbol-package up-s)) :legacy))
-                    (if (or internp (eq up-status :external))
-                        up-s
-                        (error "Symbol ~S is not external in ~A" up-s package)))
-                   (internp
-                    (intern symbol-name package))
-                   (t
-                    (error "Symbol ~A not found in ~A" symbol-name package))))))))
-         ;; Current package: find-symbol first, then table, then legacy uppercase fallback, then intern.
-         (t
-          (multiple-value-bind (s status) (find-symbol symbol-name package)
-            (if status
-                s
-                (multiple-value-bind (reg-sym reg-present-p)
-                    (gethash symbol-name *resolution-table*)
-                  (if reg-present-p
-                      reg-sym
-                      (multiple-value-bind (up-s up-status) (find-symbol (string-upcase symbol-name) package)
-                        (if (and up-status (member up-status '(:inherited :internal :external))
-                                 (eq (package-case-mode (symbol-package up-s)) :legacy))
-                            up-s
-                            (if internp
-                                (intern symbol-name package)
-                                (error "Symbol ~A not found in ~A" symbol-name package)))))))))))
-      ;; Mixed or uppercase: intern exactly if internp; otherwise require :external.
-      (t (if internp
-             (intern symbol-name package)
-             (multiple-value-bind (s status) (find-symbol symbol-name package)
-               (cond
-                 ((eq status :external) s)
-                 (status (error "Symbol ~S is not external in ~A" s package))
-                 (t (error "Symbol ~A not found in ~A" symbol-name package)))))))))
+                   ((eq status :external) s)
+                   (status (error "Symbol ~S is not external in ~A" s package))
+                   (t (error "Symbol ~A not found in ~A" symbol-name package))))))))))
 
 ;;; =============================================================
 ;;; 6. INTERPRET-SYMBOL: the resolver method
 ;;; =============================================================
 
+(defun upcase-unescaped (symbol-name sym-ranges)
+  "Upcase SYMBOL-NAME except for characters covered by SYM-RANGES."
+  (if sym-ranges
+      (apply-case-to-unescaped symbol-name sym-ranges #'char-upcase)
+      (multiple-value-bind (has-upper has-lower) (scan-symbol-case symbol-name)
+        (declare (ignore has-upper))
+        (if has-lower (string-upcase symbol-name) symbol-name))))
+
 (defmethod eclector.reader:interpret-symbol
     ((client dialect-client) input-stream package-indicator symbol-name internp)
-  (let ((escape-p (not (null *current-escape-ranges*))))
+  (let ((sym-ranges (symbol-escape-ranges package-indicator symbol-name)))
     (cond
-      ;; Uninterned symbols (#:foo). Fall back to current package mode.
+      ;; Uninterned symbols (#:foo): the #: reader macro installed by
+      ;; MAKE-DIALECT-READTABLE already applied Eclector's escape-aware case
+      ;; conversion for :legacy packages, so the name is taken as is.
       ((null package-indicator)
-       (make-symbol (if (or escape-p (eq (package-case-mode *package*) :dialect))
-                        symbol-name
-                        (string-upcase symbol-name))))
-      ;; Keywords: legacy packages always upcase; dialect packages check exact match first,
-      ;; then legacy uppercase fallback, then intern exact.
+       (make-symbol symbol-name))
+      ;; Keywords: legacy packages upcase unescaped characters; dialect packages
+      ;; take escaped tokens verbatim, else check exact match first, then legacy
+      ;; uppercase fallback, then intern exact.
       ((eq package-indicator :keyword)
-       (if escape-p
-           (intern symbol-name :keyword)
-           (if (eq (package-case-mode *package*) :dialect)
-               (if (notany #'upper-case-p symbol-name)
-                   (or (find-symbol symbol-name :keyword)
-                       (find-symbol (string-upcase symbol-name) :keyword)
-                       (intern symbol-name :keyword))
-                   (intern symbol-name :keyword))
-               (intern (string-upcase symbol-name) :keyword))))
-      ;; Escaped tokens are taken verbatim in either mode; no mode lookup needed.
-      (escape-p
-       (call-next-method client input-stream
-                         (canonical-package-indicator package-indicator)
-                         symbol-name internp))
+       (if (eq (package-case-mode *package*) :dialect)
+           (if sym-ranges
+               (intern symbol-name *keyword-package*)
+               (multiple-value-bind (has-upper has-lower) (scan-symbol-case symbol-name)
+                 (if (not has-upper)
+                     (or (find-symbol symbol-name *keyword-package*)
+                         (and has-lower
+                              (find-symbol (string-upcase symbol-name) *keyword-package*))
+                         (intern symbol-name *keyword-package*))
+                     (intern symbol-name *keyword-package*))))
+           (intern (upcase-unescaped symbol-name sym-ranges) *keyword-package*)))
       (t
        (let* ((pkg (indicator-package package-indicator))
-              (mode (if pkg (package-case-mode pkg) :legacy)))
+              (mode (if pkg (package-case-mode pkg) :legacy))
+              (effective-indicator (if (and pkg (not (eq package-indicator :current)))
+                                       (package-name pkg)
+                                       package-indicator)))
          (cond
-           ;; Legacy packages: stock upcasing.
+           ;; Legacy packages: stock upcasing of unescaped characters.
            ((eq mode :legacy)
-            (if (and (eq package-indicator :current)
+            (if (and (null sym-ranges)
+                     (eq package-indicator :current)
                      ;; both bootstrap names contain a star: cheap pre-check
                      (find #\* symbol-name)
                      (member symbol-name '("defpackage*" "in-package*") :test #'string-equal))
@@ -343,13 +407,12 @@
                       (call-next-method client input-stream :current
                                         (string-upcase symbol-name)
                                         internp)))
-                (call-next-method client input-stream
-                                  (if (and pkg (not (eq package-indicator :current)))
-                                      (package-name pkg)
-                                      package-indicator)
-                                  (string-upcase symbol-name)
+                (call-next-method client input-stream effective-indicator
+                                  (upcase-unescaped symbol-name sym-ranges)
                                   internp)))
-           ;; Dialect packages: run the resolver.
+           ;; Dialect packages: escaped symbol names are verbatim; others run the resolver.
+           (sym-ranges
+            (call-next-method client input-stream effective-indicator symbol-name internp))
            (t (resolve-dialect-symbol package-indicator symbol-name internp pkg))))))))
 
 ;;; =============================================================
@@ -359,8 +422,21 @@
 (defun make-dialect-readtable ()
   "Return an Eclector readtable with :preserve case. The resolver performs all
    case conversion itself, so Eclector must not upcase tokens."
-  (let ((rt (eclector.readtable:copy-readtable eclector.reader:*readtable*)))
+  (let* ((rt (eclector.readtable:copy-readtable eclector.reader:*readtable*))
+         (upcasing-rt (eclector.readtable:copy-readtable rt))
+         (orig-sharpsign-colon
+           (eclector.readtable:get-dispatch-macro-character rt #\# #\:)))
+    (setf (eclector.readtable:readtable-case upcasing-rt) :upcase)
     (setf (eclector.readtable:readtable-case rt) :preserve)
+    ;; #: in :legacy packages: let Eclector upcase the token (escape-aware).
+    (when orig-sharpsign-colon
+      (eclector.readtable:set-dispatch-macro-character
+       rt #\# #\:
+       (lambda (stream sub-char arg)
+         (if (eq (package-case-mode *package*) :legacy)
+             (let ((eclector.reader:*readtable* upcasing-rt))
+               (funcall orig-sharpsign-colon stream sub-char arg))
+             (funcall orig-sharpsign-colon stream sub-char arg)))))
     rt))
 
 (defvar *dialect-readtable* (make-dialect-readtable))
@@ -394,7 +470,7 @@
    whitespace preservation should invoke ECLECTOR.READER:READ-FROM-STRING directly.
    Returns (values form position)."
   (with-dialect-reader
-    (let ((*package* (find-package package)))
+    (let ((*package* (require-package package)))
       (let (pos)
         (let ((form (with-input-from-string (s string :start start :end end :index pos)
                       (let ((res (eclector.reader:read s eof-error-p eof-value)))
@@ -407,10 +483,28 @@
           (values form pos))))))
 
 (defun eval* (form-or-string &key (package *package*))
-  (let ((*package* (find-package package)))
+  (let ((*package* (require-package package)))
     (eval (if (stringp form-or-string)
               (read-from-string* form-or-string)
               form-or-string))))
+
+(defun normalize-in-package-form (form)
+  "Validate a top-level IN-PACKAGE / IN-PACKAGE* FORM. Returns (values form pkg);
+   a CL:IN-PACKAGE designator that CL:FIND-PACKAGE would not resolve is rewritten
+   to the canonical package name string."
+  (unless (and (consp (cdr form)) (null (cddr form)))
+    (error "Invalid ~A form ~S: expected exactly one package designator argument"
+           (symbol-name (first form)) form))
+  (let* ((op (first form))
+         (pkg-desig (second form))
+         (pkg (and (or (symbolp pkg-desig) (stringp pkg-desig) (characterp pkg-desig))
+                   (find-package-case-insensitive pkg-desig))))
+    (unless pkg
+      (error "Package ~S not found during reading" pkg-desig))
+    (values (if (and (eq op 'cl:in-package) (not (find-package pkg-desig)))
+                (list 'cl:in-package (package-name pkg))
+                form)
+            pkg)))
 
 (defun read-dialect-file-forms (stream)
   "Read forms from STREAM under dialect reader, keeping *package* synchronized
@@ -426,41 +520,45 @@
   (let ((eof (list :eof))
         (forms nil))
     (labels ((handle-toplevel-form (f)
-               (when (consp f)
-                 (let ((op (first f)))
-                   (when (symbolp op)
+               ;; Returns the form to keep (possibly normalized).
+               (if (consp f)
+                   (let ((op (first f)))
                      (cond
-                       ((member (symbol-name op) '("DEFPACKAGE" "DEFPACKAGE*") :test #'string-equal)
-                        (eval f))
-                       ((member (symbol-name op) '("IN-PACKAGE" "IN-PACKAGE*") :test #'string-equal)
-                        (unless (and (consp (cdr f)) (null (cddr f)))
-                          (error "Invalid ~A form ~S: expected exactly one package designator argument"
-                                 (symbol-name op) f))
-                        (let* ((pkg-desig (second f))
-                               (pkg (and (or (symbolp pkg-desig) (stringp pkg-desig) (characterp pkg-desig))
-                                         (find-package-case-insensitive pkg-desig))))
-                          (if pkg
-                              (setf *package* pkg)
-                              (error "Package ~S not found during reading" pkg-desig))))
-                       ((member (symbol-name op) '("EVAL-WHEN") :test #'string-equal)
+                       ((or (eq op 'cl:defpackage) (eq op 'lisp-case:defpackage*))
+                        (eval f)
+                        f)
+                       ((or (eq op 'cl:in-package) (eq op 'lisp-case:in-package*))
+                        (multiple-value-bind (norm pkg) (normalize-in-package-form f)
+                          (setf *package* pkg)
+                          norm))
+                       ((eq op 'cl:eval-when)
                         (let ((situations (second f)))
                           ;; Only compile-time situations affect later reads;
                           ;; :execute/eval bodies run when the file is loaded.
                           (when (or (member :compile-toplevel situations)
                                     (member 'compile situations))
-                            (dolist (body-form (cddr f))
-                              (eval body-form)
-                              (when (consp body-form)
-                                (let ((b-op (first body-form)))
-                                  (when (and (symbolp b-op)
-                                             (member (symbol-name b-op) '("IN-PACKAGE" "IN-PACKAGE*")
-                                                     :test #'string-equal))
-                                    (handle-toplevel-form body-form))))))))))))))
+                            (let ((new-body nil)
+                                  (changed nil))
+                              (dolist (body-form (cddr f))
+                                (let ((b-op (and (consp body-form) (first body-form))))
+                                  (cond
+                                    ((or (eq b-op 'cl:in-package) (eq b-op 'lisp-case:in-package*))
+                                     (multiple-value-bind (norm pkg) (normalize-in-package-form body-form)
+                                       (setf *package* pkg)
+                                       (unless (eq norm body-form) (setf changed t))
+                                       (push norm new-body)))
+                                    (t
+                                     (eval body-form)
+                                     (push body-form new-body)))))
+                              (when changed
+                                (setf f (list* op situations (nreverse new-body)))))))
+                        f)
+                       (t f)))
+                   f)))
       (with-dialect-reader
         (loop for form = (eclector.reader:read stream nil eof)
               until (eq form eof)
-              do (push form forms)
-                 (handle-toplevel-form form))))
+              do (push (handle-toplevel-form form) forms))))
     (nreverse forms)))
 
 (defun compile-file* (pathname &rest args)
@@ -481,7 +579,8 @@
              (let ((empty-pkg (make-package (gensym "DIALECT-EMIT-") :use nil)))
                (unwind-protect
                     (with-open-file (out tmp :direction :output :if-exists :supersede)
-                      (let ((*print-readably* t)
+                      (let ((*bypass-printer-patch* t)
+                            (*print-readably* t)
                             (*print-escape* t)
                             (*print-pretty* nil)
                             (*package* empty-pkg))
@@ -494,20 +593,29 @@
         (uiop:delete-file-if-exists tmp)))))
 
 (defun load* (pathname &rest args)
-  "Load a FASL normally, or read and evaluate a dialect source file.
-   Like ANSI CL:LOAD, binds *package* and *readtable* dynamically so package
-   changes inside the file do not leak into the caller's environment."
-  (let* ((fasl-type (pathname-type (compile-file-pathname "dummy.lisp")))
-         (is-fasl (and (pathname-type pathname)
-                       (string-equal (pathname-type pathname) fasl-type))))
+  "Load a FASL normally, or read and evaluate a dialect source file one form at
+   a time. Like ANSI CL:LOAD, binds *package*, *readtable*, *load-pathname* and
+   *load-truename* dynamically so package changes inside the file do not leak
+   into the caller's environment."
+  (let* ((path (pathname pathname))
+         (fasl-type (pathname-type (compile-file-pathname "dummy.lisp")))
+         (is-fasl (and (pathname-type path)
+                       (string-equal (pathname-type path) fasl-type))))
     (if is-fasl
-        (apply #'cl:load pathname args)
-        (let* ((*package* *package*)
-               (*readtable* *readtable*)
-               (forms (with-open-file (s pathname :direction :input)
-                        (read-dialect-file-forms s))))
-          (dolist (form forms)
-            (eval form))))))
+        (apply #'cl:load path args)
+        (let ((*package* *package*)
+              (*readtable* *readtable*)
+              (*load-pathname* path)
+              (*load-truename* (truename path))
+              (eof (list :eof)))
+          (with-open-file (s path :direction :input)
+            (with-dialect-reader
+              (loop for form = (eclector.reader:read s nil eof)
+                    until (eq form eof)
+                    do (eval (if (and (consp form) (eq (first form) 'cl:in-package))
+                                 (values (normalize-in-package-form form))
+                                 form)))))
+          t))))
 
 ;;; =============================================================
 ;;; 9. Macro synthesis: DEFSTRUCT*
@@ -565,35 +673,40 @@
             form)
         (cons generated-fn (rest form)))))
 
-(defun alias-generated (package dialect-name generated-name &optional (setf-p t))
+(defun alias-generated (package dialect-name generated-name &optional (setf-p t) old-entries)
   "If GENERATED-NAME exists in PACKAGE, forward compiler-macros for
    DIALECT-NAME (and `(setf ,DIALECT-NAME)` when SETF-P is true) to
    GENERATED-NAME at compile time, and bind fdefinitions once
    GENERATED-NAME is fbound.
    Does not intern DIALECT-NAME unless GENERATED-NAME exists.
+   Aliases recorded in OLD-ENTRIES (from a previous definition of the same
+   struct) are refreshed; functions the user installed on DIALECT-NAME are left alone.
    Returns (d fn sfn) when DIALECT-NAME is a distinct alias symbol, or NIL."
   (let ((g (find-symbol generated-name package)))
     (when g
       (let ((d (intern dialect-name package)))
-        (unless (or (eq d g) (compiler-macro-function d))
-          (setf (compiler-macro-function d) (%forward-compiler-macro d g)))
-        (when setf-p
-          (let ((sd `(setf ,d))
-                (sg `(setf ,g)))
-            (unless (or (eq d g) (compiler-macro-function sd))
-              (setf (compiler-macro-function sd)
-                    (%forward-compiler-macro sd sg)))))
-        (when (fboundp g)
-          (unless (fboundp d)
-            (setf (fdefinition d) (fdefinition g)))
-          (when (and setf-p
-                     (fboundp `(setf ,g))
-                     (not (fboundp `(setf ,d))))
-            (setf (fdefinition `(setf ,d)) (fdefinition `(setf ,g)))))
         (unless (eq d g)
-          (list d
-                (and (fboundp d) (fdefinition d))
-                (and setf-p (fboundp `(setf ,d)) (fdefinition `(setf ,d)))))))))
+          (let* ((old-entry (assoc d old-entries :test #'eq))
+                 (old-fn (second old-entry))
+                 (old-sfn (third old-entry))
+                 (sd `(setf ,d))
+                 (sg `(setf ,g))
+                 (owns-fn (or (not (fboundp d))
+                              (and old-fn (eq (fdefinition d) old-fn))))
+                 (owns-sfn (and setf-p
+                                (or (not (fboundp sd))
+                                    (and old-sfn (eq (fdefinition sd) old-sfn))))))
+            (when owns-fn
+              (setf (compiler-macro-function d) (%forward-compiler-macro d g))
+              (when (fboundp g)
+                (setf (fdefinition d) (fdefinition g))))
+            (when owns-sfn
+              (setf (compiler-macro-function sd) (%forward-compiler-macro sd sg))
+              (when (fboundp sg)
+                (setf (fdefinition sd) (fdefinition sg))))
+            (list d
+                  (and (fboundp d) (fdefinition d))
+                  (and setf-p (fboundp sd) (fdefinition sd)))))))))
 
 (defun struct-all-slot-names (struct-name fallback-slots)
   "Return a list of all slot name symbols (inherited and direct) for STRUCT-NAME,
@@ -602,7 +715,8 @@
                 (sb-int:info :typed-structure :info struct-name))))
     (if dd
         (mapcar #'sb-kernel:dsd-name (sb-kernel:dd-slots dd))
-        (mapcar (lambda (s) (if (consp s) (first s) s)) fallback-slots))))
+        (mapcar (lambda (s) (if (consp s) (first s) s))
+                (if (stringp (first fallback-slots)) (rest fallback-slots) fallback-slots)))))
 
 (defun %constructor-compiler-macro (raw-ctor slot-keywords)
   "Return a compiler-macro function that remaps constant keyword arguments
@@ -618,7 +732,8 @@
                     (all-const t))
                 (loop for (k v) on args by #'cddr
                       do (if (keywordp k)
-                             (let ((matched (or (find (symbol-name k) slot-keywords
+                             (let ((matched (or (find k slot-keywords)
+                                                (find (symbol-name k) slot-keywords
                                                       :key #'symbol-name
                                                       :test #'string-equal)
                                                 k)))
@@ -670,15 +785,18 @@
           (let ((fn (fdefinition g)))
             (setf (fdefinition d)
                   (lambda (&rest args)
-                    (let ((remapped
-                            (loop for (k v) on args by #'cddr
-                                  for matched = (or (and (symbolp k)
-                                                         (find (symbol-name k) slot-keywords
-                                                               :key #'symbol-name
-                                                               :test #'string-equal))
-                                                    k)
-                                  collect matched collect v)))
-                      (apply fn remapped))))))
+                    (if (oddp (length args))
+                        (apply fn args)
+                        (let ((remapped
+                                (loop for (k v) on args by #'cddr
+                                      for matched = (or (and (symbolp k) (find k slot-keywords))
+                                                        (and (symbolp k)
+                                                             (find (symbol-name k) slot-keywords
+                                                                   :key #'symbol-name
+                                                                   :test #'string-equal))
+                                                        k)
+                                      collect matched collect v)))
+                          (apply fn remapped)))))))
         (unless (eq d g)
           (list d (and (fboundp d) (fdefinition d)) nil))))))
 
@@ -742,16 +860,22 @@
    constructor, predicate, and copier in PACKAGE. Removes stale aliases from a
    previous definition of STRUCT-NAME (with a warning) when slots or prefixes
    change."
-  (let ((sn (symbol-name struct-name))
-        (all-slots (struct-all-slot-names struct-name effective-slots))
-        (entries nil))
+  (let* ((sn (symbol-name struct-name))
+         (key (cons package struct-name))
+         (old-entries (gethash key *struct-aliases*))
+         (all-slots (struct-all-slot-names struct-name effective-slots))
+         (exact-names (mapcar (lambda (slot) (format nil "~a~a" conc-prefix (string slot)))
+                              all-slots))
+         (entries nil))
     (flet ((record (entry)
              (when entry (push entry entries))))
       (dolist (slot all-slots)
-        (let ((ss (string-downcase (string slot))))
-          (record (alias-generated package
-                                   (format nil "~a~a" conc-prefix ss)
-                                   (format nil "~a~a" conc-prefix (string slot))))))
+        (let ((gen-name (format nil "~a~a" conc-prefix (string slot)))
+              (dia-name (format nil "~a~a" conc-prefix (string-downcase (string slot)))))
+          ;; Do not alias onto another slot's exact accessor name (slots X and x).
+          (unless (and (string/= dia-name gen-name)
+                       (member dia-name exact-names :test #'string=))
+            (record (alias-generated package dia-name gen-name t old-entries)))))
       (when default-ctor-p
         (record (alias-constructor package
                                    (format nil "make-~a" sn)
@@ -763,15 +887,13 @@
         (record (alias-generated package
                                  (format nil "~a-p" sn)
                                  (format nil "~a-P" sn)
-                                 nil)))
+                                 nil old-entries)))
       (when default-copier-p
         (record (alias-generated package
                                  (format nil "copy-~a" sn)
                                  (format nil "COPY-~a" sn)
-                                 nil))))
-    (let* ((key (cons package struct-name))
-           (new-syms (mapcar #'first entries))
-           (old-entries (gethash key *struct-aliases*)))
+                                 nil old-entries))))
+    (let ((new-syms (mapcar #'first entries)))
       (dolist (old old-entries)
         (unless (member (first old) new-syms :test #'eq)
           (%remove-stale-struct-alias struct-name package old)))
@@ -798,13 +920,15 @@
       (parse-defstruct-name-and-options name-or-options)
     (let* ((pkg *package*)
            (sn (symbol-name struct-name))
+           (docstring (when (and slots (stringp (first slots))) (first slots)))
+           (raw-slots (if docstring (rest slots) slots))
            (conc-opt (assoc :conc-name options))
            (conc-prefix (cond
                           ((null conc-opt) (format nil "~a-" sn))
                           ((or (null (cdr conc-opt)) (null (second conc-opt))) "")
                           (t (string (second conc-opt)))))
            (default-initargs-opt (assoc :default-initargs options))
-           (effective-slots (apply-default-initargs-to-slots slots (cdr default-initargs-opt)))
+           (effective-slots (apply-default-initargs-to-slots raw-slots (cdr default-initargs-opt)))
            (cl-options (remove :default-initargs options :key #'first))
            (ctor-opts (remove-if-not (lambda (o) (eq (first o) :constructor)) cl-options))
            (default-ctor-p (null ctor-opts))
@@ -835,7 +959,9 @@
                                    struct-name)))
       (setf custom-kw-ctors (nreverse custom-kw-ctors))
       `(progn
-         (cl:defstruct ,cl-name-or-options ,@effective-slots)
+         (cl:defstruct ,cl-name-or-options
+           ,@(when docstring (list docstring))
+           ,@effective-slots)
          (eval-when (:compile-toplevel :load-toplevel :execute)
            (%alias-struct ',pkg ',struct-name ,conc-prefix ',effective-slots
                           ,default-ctor-p ,default-pred-p ,default-copier-p
