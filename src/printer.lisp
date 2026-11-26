@@ -23,11 +23,14 @@
   "Output NAME surrounded with |'s and with embedded |'s or \\'s escaped."
   (declare (type string name))
   (write-char #\| stream)
-  (loop for i from 0 below (length name)
-        for char = (char name i)
-        do (when (or (char= char #\\) (char= char #\|))
-             (write-char #\\ stream))
-           (write-char char stream))
+  (if (and (not (find #\\ name :test #'char=))
+           (not (find #\| name :test #'char=)))
+      (write-string name stream)
+      (loop for i from 0 below (length name)
+            for char = (char name i)
+            do (when (or (char= char #\\) (char= char #\|))
+                 (write-char #\\ stream))
+               (write-char char stream)))
   (write-char #\| stream))
 
 (defparameter *ascii-identifier-char-table*
@@ -132,26 +135,28 @@
         (let* ((sym-mode (if (eq sym-pkg current)
                              current-mode
                              (gethash sym-pkg *package-case-modes* :legacy)))
-               (down (if has-upper (string-downcase name) name)))
+               (check-reg-p (or (eq sym-mode :legacy) (eq current-mode :dialect)))
+               (down (when check-reg-p
+                       (if has-upper (string-downcase name) name))))
           (multiple-value-bind (reg-sym reg-present-p)
-              (gethash down *resolution-table*)
-            (let* ((legacy-lower-p
+              (if check-reg-p
+                  (gethash down *resolution-table*)
+                  (values nil nil))
+            (let* ((legacy-upper-p
                      (and (eq sym-mode :legacy)
-                          (or (not has-lower)
-                              (and reg-present-p (eq reg-sym symbol)))
+                          (not has-lower)
                           (plain-dialect-token-p name)))
-                   (dialect-reg-p
-                     (and (eq sym-mode :dialect)
-                          (eq current-mode :dialect)
+                   (unqualified-reg-p
+                     (and (eq current-mode :dialect)
                           reg-present-p
                           (eq reg-sym symbol)
                           (plain-dialect-token-p name)
                           (multiple-value-bind (low low-status)
                               (find-symbol down current)
                             (or (null low-status) (eq low symbol)))))
-                   (print-as-lowercase (or legacy-lower-p dialect-reg-p))
+                   (print-as-lowercase (or legacy-upper-p unqualified-reg-p))
                    (need-prefix
-                     (and (not dialect-reg-p)
+                     (and (not unqualified-reg-p)
                           (not (eq sym-pkg current))
                           (multiple-value-bind (found status) (find-symbol name current)
                             (or (not (and status (eq found symbol)))

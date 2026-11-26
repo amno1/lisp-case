@@ -44,9 +44,10 @@
 ;;; 1. Per-package case mode
 ;;; =============================================================
 
-;;; Both global tables are copy-on-write: readers do an unsynchronized GETHASH on
-;;; whatever table the variable holds; writers copy under *TABLE-LOCK* and swap.
-;;; (A :SYNCHRONIZED table takes a mutex on every read.)
+;;; All three global tables (*package-case-modes*, *resolution-table*,
+;;; *struct-aliases*) are copy-on-write: readers do an unsynchronized GETHASH
+;;; on whatever table the variable holds; writers copy under *TABLE-LOCK* and
+;;; swap. (A :SYNCHRONIZED table takes a mutex on every read.)
 (defvar *table-lock* (sb-thread:make-mutex :name "lisp-case tables"))
 
 (defvar *bypass-printer-patch* nil
@@ -1081,7 +1082,10 @@
                    (force-output out)
                    (return nil))
                  (handler-case
-                     (let ((results (multiple-value-list (eval form))))
+                     (let* ((to-eval (if (and (consp form) (eq (first form) 'cl:in-package))
+                                         (values (normalize-in-package-form form))
+                                         form))
+                            (results (multiple-value-list (eval to-eval))))
                        (let ((*print-length* nil)
                              (*print-level* nil))
                          (dolist (val results)

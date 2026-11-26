@@ -1471,6 +1471,30 @@
         (lisp-case::with-table-update (table lisp-case:*resolution-table*)
           (remhash "regup" table))
         (when (find-package :reg-print-test) (delete-package :reg-print-test))))
+    ;; Registered mixed-case :legacy symbol round-trips across :legacy and :dialect packages
+    (when (find-package :reg-legacy-print-test) (delete-package :reg-legacy-print-test))
+    (defpackage* :reg-legacy-print-test (:use :cl :lisp-case) (:case-mode :dialect))
+    (let* ((dia-pkg (find-package :reg-legacy-print-test))
+           (leg-pkg (find-package :legacy-pkg))
+           (reg-mixed (intern "RegMixed" leg-pkg)))
+      (unwind-protect
+           (progn
+             (register-resolution "regmixed" reg-mixed)
+             (install-printer-patch)
+             (let ((*package* leg-pkg))
+               (assert (string= (prin1-to-string reg-mixed) "|RegMixed|"))
+               (assert (eq (read-from-string* (prin1-to-string reg-mixed) :package leg-pkg) reg-mixed)))
+             (let ((*package* dia-pkg))
+               (assert (string= (prin1-to-string reg-mixed) "regmixed"))
+               (assert (eq (read-from-string* (prin1-to-string reg-mixed) :package dia-pkg) reg-mixed))
+               (intern "regmixed" dia-pkg)
+               (assert (string= (prin1-to-string reg-mixed) "LEGACY-PKG::|RegMixed|"))
+               (assert (eq (read-from-string* (prin1-to-string reg-mixed) :package dia-pkg) reg-mixed))))
+        (uninstall-printer-patch)
+        (lisp-case::with-table-update (table lisp-case:*resolution-table*)
+          (remhash "regmixed" table))
+        (unintern reg-mixed leg-pkg)
+        (when (find-package :reg-legacy-print-test) (delete-package :reg-legacy-print-test))))
 
     ;; V5. defstruct*: case-colliding slots, redefinition refresh, docstrings, odd args
     (when (find-package :struct-edge-test) (delete-package :struct-edge-test))
@@ -1582,6 +1606,14 @@
         (let ((*package* (find-package :my-app)))
           (lisp-case:repl :in in :out out :install-printer nil))
         (assert (search "(:UPCASE T)" (get-output-stream-string out)))))
+    (with-input-from-string (in "(in-package :mixedcasepkg) (package-name *package*)")
+      (let ((out (make-string-output-stream)))
+        (let ((*package* (find-package :legacy-pkg)))
+          (lisp-case:repl :in in :out out :install-printer nil)
+          (assert (eq *package* (find-package :legacy-pkg))))
+        (let ((s (get-output-stream-string out)))
+          (assert (search "MixedCasePkg[" s))
+          (assert (search "\"MixedCasePkg\"" s)))))
 
     ;; V10. *package-case-modes* prunes deleted packages on updates
     (let ((temp-pkg (make-package (gensym "TEMP-MODE-PKG-") :use nil)))
