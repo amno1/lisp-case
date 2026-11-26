@@ -1376,6 +1376,19 @@
              (assert (string= (prin1-to-string (intern "bar" "MixedCasePkg"))
                               "|MixedCasePkg|::|bar|"))))
       (uninstall-printer-patch))
+    ;; compile-file* preserves shared uninterned symbols (*print-circle* t)
+    (uiop:with-temporary-file (:pathname src :type "lisp")
+      (with-open-file (out src :direction :output :if-exists :supersede)
+        (write-line "(in-package :my-app)" out)
+        (write-line "(defun shared-uninterned-pair () '(#1=#:g . #1#))" out))
+      (let ((fasl (compile-file* src :verbose nil)))
+        (unwind-protect
+             (progn
+               (load* fasl)
+               (let ((pair (eval* "(shared-uninterned-pair)" :package :my-app)))
+                 (assert (eq (car pair) (cdr pair)))
+                 (assert (null (symbol-package (car pair))))))
+          (uiop:delete-file-if-exists fasl))))
 
     ;; V2. load* evaluates form by form, binds *load-pathname*/*load-truename*
     (when (find-package :load-order-test) (delete-package :load-order-test))
@@ -1438,6 +1451,26 @@
                      (assert (eq rt sym)))))))
       (uninstall-printer-patch)
       (when (find-package :shadow-print-test) (delete-package :shadow-print-test)))
+    ;; Registered uppercase :dialect symbol round-trips from :legacy and :dialect packages
+    (when (find-package :reg-print-test) (delete-package :reg-print-test))
+    (defpackage* :reg-print-test (:use :cl :lisp-case) (:case-mode :dialect))
+    (let* ((pkg (find-package :reg-print-test))
+           (reg-up (intern "REGUP" pkg)))
+      (unwind-protect
+           (progn
+             (register-resolution "regup" reg-up)
+             (install-printer-patch)
+             (let ((*package* (find-package :legacy-pkg)))
+               (assert (eq (read-from-string* (prin1-to-string reg-up) :package :legacy-pkg) reg-up)))
+             (let ((*package* pkg))
+               (assert (string= (prin1-to-string reg-up) "regup"))
+               (assert (eq (read-from-string* (prin1-to-string reg-up) :package pkg) reg-up))
+               (intern "regup" pkg)
+               (assert (eq (read-from-string* (prin1-to-string reg-up) :package pkg) reg-up))))
+        (uninstall-printer-patch)
+        (lisp-case::with-table-update (table lisp-case:*resolution-table*)
+          (remhash "regup" table))
+        (when (find-package :reg-print-test) (delete-package :reg-print-test))))
 
     ;; V5. defstruct*: case-colliding slots, redefinition refresh, docstrings, odd args
     (when (find-package :struct-edge-test) (delete-package :struct-edge-test))
@@ -1487,6 +1520,15 @@
            ;; Docstring with :default-initargs
            (eval* "(defstruct* (doc-s (:default-initargs :x 1)) \"A doc.\" x)" :package pkg)
            (assert (= (eval* "(doc-s-x (make-doc-s))" :package pkg) 1))
+           ;; :default-initargs prefers exact match on case-colliding slots
+           (eval* "(defstruct* (clash-init (:default-initargs :|x| 1 :|X| 2)) x X)" :package pkg)
+           (assert (equal (eval* "(let ((o (make-clash-init))) (list (clash-init-x o) (clash-init-X o)))"
+                                 :package pkg)
+                          '(1 2)))
+           ;; defstruct* expansion contains no unreadable #<PACKAGE> literal
+           (let ((*package* pkg)
+                 (*print-readably* t))
+             (assert (stringp (prin1-to-string (macroexpand-1 '(defstruct* readable-exp-s a))))))
            ;; Odd keyword list signals an error rather than fabricating NIL
            (assert (eq (handler-case (eval* "(funcall #'make-doc-s :x)" :package pkg)
                          (error () :errored))
@@ -1520,13 +1562,19 @@
     (assert (null (load* (merge-pathnames "definitely-missing-lisp-case-file.lisp"
                                           (uiop:temporary-directory))
                          :if-does-not-exist nil)))
+    (assert (eq (handler-case
+                    (load* (merge-pathnames "definitely-missing-lisp-case-file.lisp"
+                                            (uiop:temporary-directory))
+                           :if-does-not-exist t)
+                  (file-error () :file-error))
+                :file-error))
     (uiop:with-temporary-file (:pathname src :type "lisp")
       (with-open-file (out src :direction :output :if-exists :supersede)
         (write-line "(eval-when (:compile-toplevel :load-toplevel :execute) (in-package :mixedcasepkg))" out)
         (write-line "(defparameter *rt-case-seen* (readtable-case *readtable*))" out)
         (write-line "(defparameter *cl-read-car* (cl:read-from-string \"car\"))" out))
       (let ((*package* (find-package :legacy-pkg)))
-        (assert (load* src))
+        (assert (load* src :if-does-not-exist t))
         (assert (eq (symbol-value (find-symbol "*rt-case-seen*" "MixedCasePkg")) :upcase))
         (assert (eq (symbol-value (find-symbol "*cl-read-car*" "MixedCasePkg")) 'cl:car))))
     (with-input-from-string (in "(list (readtable-case *readtable*) (eq (cl:read-from-string \"car\") 'cl:car))")

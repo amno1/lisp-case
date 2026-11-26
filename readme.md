@@ -45,7 +45,7 @@ To start an interactive dialect session:
 
 `lisp-case:repl` runs a read-eval-print loop under `with-dialect-reader`, displays a banner with the active package and its case mode, synchronizes `*package*` across `(in-package* ...)` at the prompt, recovers cleanly from reader and evaluation errors, and restores the caller's `*package*`, `*readtable*`, and printer patch state upon EOF exit.
 
-For users who prefer to patch SBCL's top-level REPL directly rather than running a sub-REPL, `(lisp-case:install-repl-patch)` and `(lisp-case:uninstall-repl-patch)` are provided as an **optional, unofficial SBCL-only** hook over `sb-int:*repl-read-form-fun*`. Because SBCL's internal REPL hooks are not part of any standard and may change across SBCL releases, neither hook is installed automatically at load time.
+For users who prefer to patch SBCL's top-level REPL directly rather than running a sub-REPL, `(lisp-case:install-repl-patch)` and `(lisp-case:uninstall-repl-patch)` are provided as an **optional, unofficial SBCL-only** hook over `sb-int:*repl-read-form-fun*`. Downstream dialects built on `lisp-case` can also set `*repl-read-function*` to a one-argument stream reader used by the REPL patch. Because SBCL's internal REPL hooks are not part of any standard and may change across SBCL releases, neither hook is installed automatically at load time.
 
 Like standard ANSI `CL:LOAD`, `load*` evaluates dialect source files one form at a time and dynamically binds `*package*`, `*readtable*`, `*load-pathname*`, and `*load-truename*` around file evaluation, so `in-package` forms within a loaded file take effect while evaluating that file without leaking into the caller's ambient session.
 
@@ -72,7 +72,7 @@ If we do all the case translation in the reader, the compiler only ever sees ord
 | `:test`              | `:TEST`              | `:TEST`                            |
 | `:foo`               | `:FOO`               | `:\|foo\|`*                        |
 | `alexandria:flatten` | `ALEXANDRIA:FLATTEN` | `ALEXANDRIA:FLATTEN`               |
-| `my-app:ext-fn`      | `my-app::\|ext-fn\|` | `my-app::\|ext-fn\|`**             |
+| `my-app:ext-fn`      | `my-app:\|ext-fn\|`  | `my-app:\|ext-fn\|`**              |
 | `my-app::int-fn`     | `my-app::\|int-fn\|` | `my-app::\|int-fn\|`**             |
 
 *\*Keywords in dialect mode: if `:|foo|` already exists it is returned; else if `:FOO` already exists it is returned; else `:|foo|` is interned. The exact-case preference keeps keyword identity stable once a dialect keyword is introduced, while the uppercase fallback preserves interoperability with pre-existing standard and Quicklisp keywords. **Load-order note:** the `:FOO` fallback applies only if `:FOO` already exists in `KEYWORD` when `:foo` is first read (in practice, when the legacy library defining the macro or API has already been loaded); if dialect code reads `:foo` before that library loads, `:|foo|` is interned and cached for subsequent reads.*
@@ -188,13 +188,13 @@ The architecture is deliberately split into a portable core and an implementatio
   * The static resolution table for `COMMON-LISP`, lambda-list keywords, and `LOOP` keywords.
   * File compilation, loading, and the portable dialect REPL (`read-from-string*`, `eval*`, `compile-file*`, `load*`, `repl`).
 
-* **SBCL-specific (`src/printer.lisp`, `defstruct*` slot introspection, and `install-repl-patch`):**
+* **SBCL-specific (`src/printer.lisp`, `sb-thread` mutex, `defstruct*` slot introspection, and `install-repl-patch`):**
   * **Printer hook (`sb-impl::output-symbol`):** Intercepts symbol printing so dialect symbols print case-sensitively and standard CL symbols print in lowercase when in a `:dialect` package.
   * **Package-local nicknames (`sb-ext:package-local-nicknames`):** Used by the printer prefix generator to respect local package nicknames.
   * **Table update mutex (`sb-thread:make-mutex`, `sb-thread:with-recursive-lock`):** Used by `with-table-update` in `src/lisp-case.lisp` for copy-on-write updates (easily replaced with Bordeaux Threads on other implementations).
   * **Structure slot introspection (`sb-kernel:find-defstruct-description`, `sb-int:info`):** Used by `defstruct*` to discover inherited slots for `(:include ...)` structures; a fallback to direct slot specifications is already built in.
   * **Top-level REPL hook (`sb-int:*repl-read-form-fun*`):** Used by the optional `(install-repl-patch)` / `(uninstall-repl-patch)` helpers. This internal hook is version-fragile and is not required when using the portable `(lisp-case:repl)`.
-  * **Deleted package detection in `*struct-aliases*` (`(null (package-name pkg))`):** `prune-dead-package-struct-aliases` relies on SBCL's behavior where `(package-name pkg)` returns `NIL` once a package is deleted with `cl:delete-package`. Ports to other Common Lisp implementations should check their implementation's deleted-package predicate or naming convention.
+  * **Deleted package detection (`(null (package-name pkg))`):** `prune-dead-package-struct-aliases`, `prune-dead-package-modes`, and `print-dialect-symbol-full` rely on SBCL's behavior where `(package-name pkg)` returns `NIL` once a package is deleted with `cl:delete-package`. Ports to other Common Lisp implementations should check their implementation's deleted-package predicate or naming convention.
   * **Copy-on-write hash tables:** `*resolution-table*` and `*package-case-modes*` are plain (unsynchronized) hash tables. Readers do an ordinary `gethash` on whatever table the variable currently holds, with no lock. Writers (`register-resolution`, `register-compatibility-package`, `unregister-compatibility-package`, `(setf package-case-mode)`) copy the table under a mutex, modify the copy, and swap it in with a single store, so a reader sees either the old or the new table, never a partial one. `register-compatibility-package` copies once per package, not once per symbol, and is safe to call at any time. Code that mutates these tables directly with `(setf (gethash ...))` bypasses this and is not thread-safe; use the registration functions.
     * **Non-x86 memory-model note:** This RCU-like pattern relies on atomic pointer stores and loads. On x86 TSO this is inherently ordered; on weakly ordered architectures (ARM, POWER) under implementations like CCL-on-ARM or ECL-on-ARM, readers require acquire semantics and writers require a memory barrier / release store when publishing tables (or alternatively using mutex-synchronized tables on those targets).
 

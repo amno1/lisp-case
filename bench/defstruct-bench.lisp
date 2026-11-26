@@ -127,7 +127,8 @@
     (format t "~%========================================================================~%")
     (format t "  LISP-CASE defstruct* vs CL:DEFSTRUCT Benchmark (speed 3, safety 0)~%")
     (format t "  Iterations: ~:D~%" iters)
-    (format t "  Exercising case-sensitive aliases & compiler macros: ~S, ~S~%" acc-sym ctor-sym)
+    (format t "  Exercising case-sensitive aliases & compiler macros: ~S, ~S, ~S~%"
+            acc-sym ctor-sym custom-ctor-sym)
     (format t "========================================================================~%")
     (format t "~32A ~16A ~16A ~12A~%" "Operation" "Stock CL" "Dialect defstruct*" "Ratio (Dia/CL)")
     (format t "------------------------------------------------------------------------~%")

@@ -12,7 +12,7 @@ State: all pre-release blockers and pre-Quicklisp items are closed. What remains
 
 ## Release (0.3.0)
 
-- [x] **Tag `0.3.0`** -- `git tag -a 0.3.0 -m "0.3.0: per-package case modes, Eclector reader, SBCL printer hook, defstruct* full option set"`.
+- [x] **Tag `0.3.0` / `v0.3.0`** -- annotated tags pointing to the final 0.3.0 release commit.
 - [x] Applied P0/P1/P2 fixes (see CHANGELOG 0.3.0); tests A-V pass.
 - [ ] **Push tags** -- `git push origin 0.3.0 v0.3.0`.
 - [ ] **Create GitHub release** -- title `0.3.0`, body copied from `CHANGELOG.md` `## [0.3.0]` section, attach nothing (Quicklisp resolves from the tag).
@@ -20,7 +20,7 @@ State: all pre-release blockers and pre-Quicklisp items are closed. What remains
 
 ## Post-release (ordered by value)
 
-- [ ] **CCL port** -- `ccl::write-pname` / `ccl::write-symbol`, `ccl:package-local-nicknames`, `:if-feature :ccl` dispatch in `lisp-case.asd` (sketched in "Porting notes"). Also audit `sb-kernel:find-defstruct-description` fallback and deleted-package detection (`ccl:package-name` on deleted packages) -- both are SBCL-specific in the current `defstruct*`.
+- [ ] **CCL port** -- `ccl::write-pname` / `ccl::write-symbol`, `ccl:package-local-nicknames`, `sb-thread` replacement in `with-table-update`, `:if-feature :ccl` dispatch in `lisp-case.asd` (sketched in "Porting notes"). Also audit `sb-kernel:find-defstruct-description` fallback and deleted-package detection (`ccl:package-name` on deleted packages) across `defstruct*`, `prune-dead-package-modes`, and `printer.lisp`.
 - [ ] **Re-verify against `el-fmt`'s `notes.py`** -- external repository; run `el-fmt` under `(speed 3)` with `lisp-case` loaded and confirm zero compiler notes on `defstruct*` forms. This is the real-world validation of the Section S/T zero-note tests.
 - [ ] **Evaluate `install-simple-mode` placement** -- decide whether the CL3 `:invert` trick stays in `lisp-case` or moves to `lisp-case/extras` / a standalone utility. The changelog records it as a deferred decision.
 - [ ] **Optional ELS tool-paper writeup** -- lexically scoped case policy, escape-preserving resolution (`interpret-token` + `escape-ranges`), printer hook, CLHS macro-synthesis audit (only `defstruct` synthesizes), portable ANSI FASLs, benchmarks. Sections A-V are already the evidence base.

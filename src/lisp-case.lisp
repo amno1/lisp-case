@@ -70,6 +70,31 @@
        (multiple-value-prog1 (progn ,@body)
          (setf ,place ,var)))))
 
+(declaim (inline scan-symbol-case))
+(defun scan-symbol-case (string)
+  "Return (values has-upper has-lower) in a single pass over STRING."
+  (declare (type string string))
+  (let ((has-upper nil)
+        (has-lower nil))
+    (macrolet ((scan-body (accessor)
+                 `(dotimes (i (length string))
+                    (let* ((c (,accessor string i))
+                           (code (char-code c)))
+                      (cond
+                        ((< code 128)
+                         (cond ((<= 65 code 90) (setf has-upper t))
+                               ((<= 97 code 122) (setf has-lower t))))
+                        ((upper-case-p c) (setf has-upper t))
+                        ((lower-case-p c) (setf has-lower t))))
+                    (when (and has-upper has-lower)
+                      (return)))))
+      (if (simple-string-p string)
+          (let ((string string))
+            (declare (type simple-string string))
+            (scan-body schar))
+          (scan-body char)))
+    (values has-upper has-lower)))
+
 (defun find-package-case-insensitive (package-indicator)
   "Find a package by PACKAGE-INDICATOR trying exact match, string-upcase,
    and case-insensitive match against package names and nicknames."
@@ -77,9 +102,12 @@
     ((packagep package-indicator) package-indicator)
     ((null package-indicator) nil)
     ((or (symbolp package-indicator) (stringp package-indicator) (characterp package-indicator))
-     (let* ((name (string package-indicator)))
-       (or (find-package package-indicator)
-           (find-package (string-upcase name))
+     (let ((name (string package-indicator)))
+       (or (find-package name)
+           (multiple-value-bind (has-upper has-lower) (scan-symbol-case name)
+             (declare (ignore has-upper))
+             (when has-lower
+               (find-package (string-upcase name))))
            (dolist (pkg (list-all-packages))
              (when (or (string-equal name (package-name pkg))
                        (member name (package-nicknames pkg) :test #'string-equal))
@@ -270,31 +298,6 @@
                   (when (< start end)
                     (push (cons start end) shifted))))))))))
 
-(declaim (inline scan-symbol-case))
-(defun scan-symbol-case (string)
-  "Return (values has-upper has-lower) in a single pass over STRING."
-  (declare (type string string))
-  (let ((has-upper nil)
-        (has-lower nil))
-    (macrolet ((scan-body (accessor)
-                 `(dotimes (i (length string))
-                    (let* ((c (,accessor string i))
-                           (code (char-code c)))
-                      (cond
-                        ((< code 128)
-                         (cond ((<= 65 code 90) (setf has-upper t))
-                               ((<= 97 code 122) (setf has-lower t))))
-                        ((upper-case-p c) (setf has-upper t))
-                        ((lower-case-p c) (setf has-lower t))))
-                    (when (and has-upper has-lower)
-                      (return)))))
-      (if (simple-string-p string)
-          (let ((string string))
-            (declare (type simple-string string))
-            (scan-body schar))
-          (scan-body char)))
-    (values has-upper has-lower)))
-
 ;;; =============================================================
 ;;; 5. Dialect resolver
 ;;; =============================================================
@@ -349,9 +352,13 @@
                       (intern symbol-name package))
                      (t
                       (error "Symbol ~A not found in ~A" symbol-name package))))))))
-           ;; Current package: find-symbol first, then table, then legacy uppercase fallback, then intern.
+           ;; Current package: when INTERNP is true, the fast path above already
+           ;; checked FIND-SYMBOL and missed.
            (t
-            (multiple-value-bind (s status) (find-symbol symbol-name package)
+            (multiple-value-bind (s status)
+                (if internp
+                    (values nil nil)
+                    (find-symbol symbol-name package))
               (if status
                   s
                   (multiple-value-bind (reg-sym reg-present-p)
@@ -461,7 +468,7 @@
       (eclector.readtable:set-dispatch-macro-character
        rt #\# #\:
        (lambda (stream sub-char arg)
-         (if (eq (package-case-mode *package*) :legacy)
+         (if (eq (gethash *package* *package-case-modes* :legacy) :legacy)
              (let ((eclector.reader:*readtable* upcasing-rt))
                (funcall orig-sharpsign-colon stream sub-char arg))
              (funcall orig-sharpsign-colon stream sub-char arg)))))
@@ -605,6 +612,7 @@
                             (*print-readably* t)
                             (*print-escape* t)
                             (*print-pretty* nil)
+                            (*print-circle* t)
                             (*package* empty-pkg))
                         (dolist (form forms)
                           (cl:prin1 form out)
@@ -625,7 +633,7 @@
                        (string-equal (pathname-type path) fasl-type))))
     (if is-fasl
         (apply #'cl:load path args)
-        (let ((if-does-not-exist (getf args :if-does-not-exist :error))
+        (let ((if-does-not-exist (if (getf args :if-does-not-exist t) :error nil))
               (*package* *package*)
               (*readtable* *readtable*)
               (eof (list :eof)))
@@ -836,17 +844,22 @@
 
 (defun apply-default-initargs-to-slots (slots default-initargs)
   "Apply DEFAULT-INITARGS plist (:slot-key initform ...) to SLOTS that do not
-   specify an explicit initform."
+   specify an explicit initform. Prefers exact symbol-name match over
+   case-insensitive match."
   (if (null default-initargs)
       slots
       (mapcar (lambda (slot)
                 (let* ((slot-name (if (consp slot) (first slot) slot))
                        (has-initform (and (consp slot) (cdr slot)))
                        (default-entry
-                         (loop for (k v) on default-initargs by #'cddr
-                               when (and (symbolp k)
-                                         (string-equal (symbol-name k) (symbol-name slot-name)))
-                                 return (list t v))))
+                         (or (loop for (k v) on default-initargs by #'cddr
+                                   when (and (symbolp k)
+                                             (string= (symbol-name k) (symbol-name slot-name)))
+                                     return (list t v))
+                             (loop for (k v) on default-initargs by #'cddr
+                                   when (and (symbolp k)
+                                             (string-equal (symbol-name k) (symbol-name slot-name)))
+                                     return (list t v)))))
                   (cond
                     ((or has-initform (null default-entry)) slot)
                     ((consp slot) (list (first slot) (second default-entry)))
@@ -901,7 +914,8 @@
    constructor, predicate, and copier in PACKAGE. Removes stale aliases from a
    previous definition of STRUCT-NAME (with a warning) when slots or prefixes
    change."
-  (let* ((sn (symbol-name struct-name))
+  (let* ((package (if (packagep package) package (require-package package)))
+         (sn (symbol-name struct-name))
          (key (cons package struct-name))
          (old-entries (gethash key *struct-aliases*))
          (all-slots (struct-all-slot-names struct-name effective-slots))
@@ -1004,7 +1018,7 @@
            ,@(when docstring (list docstring))
            ,@effective-slots)
          (eval-when (:compile-toplevel :load-toplevel :execute)
-           (%alias-struct ',pkg ',struct-name ,conc-prefix ',effective-slots
+           (%alias-struct ,(package-name pkg) ',struct-name ,conc-prefix ',effective-slots
                           ,default-ctor-p ,default-pred-p ,default-copier-p
                           ',custom-kw-ctors))))))
 

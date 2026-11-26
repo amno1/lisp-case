@@ -107,69 +107,81 @@
       (return-from print-dialect-symbol-full nil))
     (let* ((current *package*)
            (current-mode (gethash current *package-case-modes* :legacy)))
-      ;; Uninterned symbols (or symbols whose home package was deleted)
-      (when (or (null sym-pkg) (null (package-name sym-pkg)))
-        (when (or *print-gensym* readably)
-          (write-string "#:" stream))
-        ;; The dialect reader keeps unescaped names verbatim, so an uppercase
-        ;; plain name prints verbatim there.
-        (if (and (eq current-mode :dialect)
-                 (notany #'lower-case-p name)
-                 (plain-dialect-token-p name))
-            (write-string name stream)
-            (output-escaped-token name stream))
-        (return-from print-dialect-symbol-full nil))
-      ;; Keywords
-      (when (eq sym-pkg *keyword-package*)
-        (write-char #\: stream)
-        (if (and (notany #'lower-case-p name)
-                 (plain-dialect-token-p name))
-            (write-string name stream)
-            (output-escaped-token name stream))
-        (return-from print-dialect-symbol-full nil))
-      ;; Interned, non-keyword symbols
-      (let* ((sym-mode (if (eq sym-pkg current)
-                           current-mode
-                           (gethash sym-pkg *package-case-modes* :legacy)))
-             (down (string-downcase name)))
-        (multiple-value-bind (reg-sym reg-present-p)
-            (gethash down *resolution-table*)
-          (let* ((print-as-lowercase
-                   (and (plain-dialect-token-p name)
-                        (or (and reg-present-p (eq reg-sym symbol))
-                            (and (eq sym-mode :legacy)
-                                 (notany #'lower-case-p name)))))
-                 (need-prefix
-                   (and (not (eq sym-pkg current))
-                        (multiple-value-bind (found status) (find-symbol name current)
-                          (or (not (and status (eq found symbol)))
-                              ;; In a :dialect package, printing lowercase `down` must not
-                              ;; read back as a local lowercase symbol (my-app::|car|) or as
-                              ;; a different registered override (defstruct*).
-                              (and (eq current-mode :dialect)
-                                   print-as-lowercase
-                                   (or (multiple-value-bind (low low-status)
-                                           (find-symbol down current)
-                                         (and low-status (not (eq low symbol))))
-                                       (and reg-present-p (not (eq reg-sym symbol))))))))))
-            (when need-prefix
-              (let* ((nicknames (sb-ext:package-local-nicknames current))
-                     (pair (find sym-pkg nicknames
-                                 :key (lambda (p)
-                                        (let ((target (cdr p)))
-                                          (if (packagep target) target
-                                              (find-package target))))
-                                 :test #'eq))
-                     (prefix (if pair (car pair) (package-name sym-pkg))))
-                (output-package-prefix-name prefix stream)
-                (multiple-value-bind (home-found home-status) (find-symbol name sym-pkg)
-                  (declare (ignore home-found))
-                  (if (eq home-status :external)
-                      (write-char #\: stream)
-                      (write-string "::" stream)))))
-            (if print-as-lowercase
-                (write-string down stream)
-                (output-escaped-token name stream))))))))
+      (multiple-value-bind (has-upper has-lower) (scan-symbol-case name)
+        ;; Uninterned symbols (or symbols whose home package was deleted)
+        (when (or (null sym-pkg) (null (package-name sym-pkg)))
+          (when (or *print-gensym* readably)
+            (write-string "#:" stream))
+          ;; The dialect reader keeps unescaped names verbatim, so an uppercase
+          ;; plain name prints verbatim there.
+          (if (and (eq current-mode :dialect)
+                   (not has-lower)
+                   (plain-dialect-token-p name))
+              (write-string name stream)
+              (output-escaped-token name stream))
+          (return-from print-dialect-symbol-full nil))
+        ;; Keywords
+        (when (eq sym-pkg *keyword-package*)
+          (write-char #\: stream)
+          (if (and (not has-lower)
+                   (plain-dialect-token-p name))
+              (write-string name stream)
+              (output-escaped-token name stream))
+          (return-from print-dialect-symbol-full nil))
+        ;; Interned, non-keyword symbols
+        (let* ((sym-mode (if (eq sym-pkg current)
+                             current-mode
+                             (gethash sym-pkg *package-case-modes* :legacy)))
+               (down (if has-upper (string-downcase name) name)))
+          (multiple-value-bind (reg-sym reg-present-p)
+              (gethash down *resolution-table*)
+            (let* ((legacy-lower-p
+                     (and (eq sym-mode :legacy)
+                          (or (not has-lower)
+                              (and reg-present-p (eq reg-sym symbol)))
+                          (plain-dialect-token-p name)))
+                   (dialect-reg-p
+                     (and (eq sym-mode :dialect)
+                          (eq current-mode :dialect)
+                          reg-present-p
+                          (eq reg-sym symbol)
+                          (plain-dialect-token-p name)
+                          (multiple-value-bind (low low-status)
+                              (find-symbol down current)
+                            (or (null low-status) (eq low symbol)))))
+                   (print-as-lowercase (or legacy-lower-p dialect-reg-p))
+                   (need-prefix
+                     (and (not dialect-reg-p)
+                          (not (eq sym-pkg current))
+                          (multiple-value-bind (found status) (find-symbol name current)
+                            (or (not (and status (eq found symbol)))
+                                ;; In a :dialect package, printing lowercase `down` must not
+                                ;; read back as a local lowercase symbol (my-app::|car|) or as
+                                ;; a different registered override (defstruct*).
+                                (and (eq current-mode :dialect)
+                                     print-as-lowercase
+                                     (or (multiple-value-bind (low low-status)
+                                             (find-symbol down current)
+                                           (and low-status (not (eq low symbol))))
+                                         (and reg-present-p (not (eq reg-sym symbol))))))))))
+              (when need-prefix
+                (let* ((nicknames (sb-ext:package-local-nicknames current))
+                       (pair (find sym-pkg nicknames
+                                   :key (lambda (p)
+                                          (let ((target (cdr p)))
+                                            (if (packagep target) target
+                                                (find-package target))))
+                                   :test #'eq))
+                       (prefix (if pair (car pair) (package-name sym-pkg))))
+                  (output-package-prefix-name prefix stream)
+                  (multiple-value-bind (home-found home-status) (find-symbol name sym-pkg)
+                    (declare (ignore home-found))
+                    (if (eq home-status :external)
+                        (write-char #\: stream)
+                        (write-string "::" stream)))))
+              (if print-as-lowercase
+                  (write-string down stream)
+                  (output-escaped-token name stream)))))))))
 
 (defun check-printer-internals (&optional (symbol 'sb-impl::output-symbol))
   "Verify that SBCL's internal symbol printer hook SYMBOL is bound; signal a clear error otherwise."
