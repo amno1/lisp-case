@@ -703,9 +703,9 @@
    into the caller's environment. Honors :IF-DOES-NOT-EXIST on source files."
   (let* ((path (pathname pathname))
          (fasl-type (pathname-type (compile-file-pathname "dummy.lisp")))
-         (is-fasl (and (pathname-type path)
-                       (string-equal (pathname-type path) fasl-type))))
-    (if is-fasl
+         (faslp (and (pathname-type path)
+                     (string-equal (pathname-type path) fasl-type))))
+    (if faslp
         (apply #'cl:load path args)
         (let ((if-does-not-exist (if (getf args :if-does-not-exist t) :error nil))
               (*package* *package*)
