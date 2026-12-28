@@ -1036,7 +1036,9 @@
          (eval-when (:compile-toplevel :load-toplevel :execute)
            (%alias-struct ,(package-name pkg) ',struct-name ,conc-prefix ',effective-slots
                           ,default-ctor-p ,default-pred-p ,default-copier-p
-                          ',custom-kw-ctors))))))
+                          ',custom-kw-ctors))
+         ;; Return the name, as CL:DEFSTRUCT does.
+         ',struct-name))))
 
 ;; Route lowercase "defstruct", "defstruct*", "defpackage*", and "in-package*" through the resolution table.
 (register-resolution "defstruct" 'lisp-case:defstruct*)

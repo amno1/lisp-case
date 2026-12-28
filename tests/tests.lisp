@@ -1646,6 +1646,10 @@ and return what it printed."
         (when (and (packagep temp-pkg) (package-name temp-pkg))
           (delete-package temp-pkg)))
 
+    ;; DEFSTRUCT* returns the structure name, as CL:DEFSTRUCT does.
+    (assert (eq (eval* "(defstruct* returned-name slot)" :package :my-app)
+                (read-from-string* "returned-name" :package :my-app)))
+
     ;; =========================================================
     ;; W. Backquote reads as SBCL's own forms
     ;; =========================================================
