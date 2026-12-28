@@ -48,15 +48,19 @@
 ;;; *struct-aliases*) are copy-on-write: readers do an unsynchronized GETHASH
 ;;; on whatever table the variable holds; writers copy under *TABLE-LOCK* and
 ;;; swap. (A :SYNCHRONIZED table takes a mutex on every read.)
-(defvar *table-lock* (sb-thread:make-mutex :name "lisp-case tables"))
+(defvar *table-lock* (sb-thread:make-mutex :name "lisp-case tables")
+  "Held while one of the copy-on-write tables is replaced.")
 
 (defvar *bypass-printer-patch* nil
   "When true, LISP-CASE-OUTPUT-SYMBOL delegates directly to SBCL's stock printer.
    Used by COMPILE-FILE* when emitting ANSI-readable temporary files.")
 
-(defparameter *keyword-package* (find-package :keyword))
+(defparameter *keyword-package* (find-package :keyword)
+  "The KEYWORD package, looked up once.")
 
-(defvar *package-case-modes* (make-hash-table :test 'eq))
+(defvar *package-case-modes* (make-hash-table :test 'eq)
+  "Maps a package to its case mode, :LEGACY or :DIALECT. A package that is not
+   in the table is :LEGACY.")
 
 (declaim (inline case-mode))
 (defun case-mode (package)
@@ -65,6 +69,7 @@
   (gethash package *package-case-modes* :legacy))
 
 (defun copy-table (table)
+  "Return a copy of the hash table TABLE."
   (let ((new (make-hash-table :test (hash-table-test table)
                               :size (max 16 (hash-table-count table)))))
     (maphash (lambda (k v) (setf (gethash k new) v)) table)
@@ -141,6 +146,8 @@
            table))
 
 (defun (setf package-case-mode) (mode package)
+  "Set the case mode of the package that the designator PACKAGE names to MODE,
+   which is :LEGACY or :DIALECT."
   (check-type mode (member :legacy :dialect))
   (let ((pkg (require-package package)))
     (with-table-update (table *package-case-modes*)
@@ -172,6 +179,7 @@
          (setf (package-case-mode ',name) ,mode)))))
 
 (defmacro in-package* (name)
+  "Like CL:IN-PACKAGE, but NAME may differ in case from the package's name."
   (let ((pkg (find-package-case-insensitive name)))
     `(cl:in-package ,(if pkg (package-name pkg) name))))
 
@@ -179,9 +187,11 @@
 ;;; 2. Resolution table: lowercase token -> symbol
 ;;; =============================================================
 
-(defvar *resolution-table* (make-hash-table :test 'equal))
+(defvar *resolution-table* (make-hash-table :test 'equal)
+  "Maps a lowercase name to the symbol that a :DIALECT package reads for it.")
 
 (defun register-resolution (lower-name symbol)
+  "Make the lowercase name LOWER-NAME read as SYMBOL in :DIALECT packages."
   (with-table-update (table *resolution-table*)
     (setf (gethash lower-name table) symbol)))
 
@@ -236,13 +246,15 @@
 ;;; 3. Eclector client and escape capture
 ;;; =============================================================
 
-(defclass dialect-client () ())
+(defclass dialect-client () ()
+  (:documentation "The Eclector client of the dialect reader."))
 
 (defun make-dialect-client ()
   "Return a fresh DIALECT-CLIENT instance."
   (make-instance 'dialect-client))
 
-(defvar *dialect-client* (make-dialect-client))
+(defvar *dialect-client* (make-dialect-client)
+  "The client that the dialect reader reads with.")
 
 (defvar *current-token* nil
   "Bound during INTERPRET-TOKEN to the raw token string, used to compute the
@@ -279,6 +291,8 @@
 ;;; =============================================================
 
 (defun char-escaped-p (index ranges)
+  "True if the character at INDEX is in one of RANGES, a list of (start . end)
+   pairs."
   (some (lambda (range)
           (and (<= (car range) index) (< index (cdr range))))
         ranges))
@@ -564,7 +578,8 @@
            (funcall orig-sharpsign-colon stream sub-char arg)))))
     rt))
 
-(defvar *dialect-readtable* (make-dialect-readtable))
+(defvar *dialect-readtable* (make-dialect-readtable)
+  "The Eclector readtable that the dialect reader reads with.")
 
 (defmacro with-dialect-reader (&body body)
   "Evaluate BODY with Eclector reading under the dialect client and
@@ -608,6 +623,8 @@
        pos))))
 
 (defun eval* (form-or-string &key (package *package*))
+  "Evaluate FORM-OR-STRING with PACKAGE as *PACKAGE*. A string is first read as
+   one dialect form."
   (let ((*package* (require-package package)))
     (eval (if (stringp form-or-string)
               (read-from-string* form-or-string)
