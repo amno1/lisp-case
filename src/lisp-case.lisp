@@ -1203,11 +1203,10 @@
   "T when INSTALL-REPL-PATCH has installed the dialect reader hook.")
 
 (defvar *original-repl-read-form-fun*
-  (if (boundp '*original-repl-read-form-fun*)
-      *original-repl-read-form-fun*
-      (if (boundp 'sb-int:*repl-read-form-fun*)
-          sb-int:*repl-read-form-fun*
-          nil)))
+  (and (boundp 'sb-int:*repl-read-form-fun*)
+       sb-int:*repl-read-form-fun*)
+  "SBCL's own REPL form reader, which UNINSTALL-REPL-PATCH puts back, or NIL
+   if SBCL has none.")
 
 (defvar *repl-read-function* nil
   "NIL, or a function of one argument, the input stream, that reads one form
