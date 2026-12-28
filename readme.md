@@ -204,7 +204,7 @@ This is version 0.3.0 plus the fixes listed under "Unreleased" in the [CHANGELOG
 
 ## Prior art
 
-Before I started, I of course did some research and found [modern-mode in Allegro Lisp](https://franz.com/support/documentation/case.html "Allegro CL Case Modes") and CLisp's case-sensitive-packages. Allegro addresses the same problem, but does so with a massive intrusion into the Lisp runtime. I have not used Allegro, I don't have it, but as I understand what I read, one can have either "modern" or "legacy" binary, and the two are not mixable. By the way, I do warmly suggest reading that page as a good summary of the problems which we have to address and reasons for doing this. Personally, I wish to implement a case-sensitive Lisp dialect (Emacs Lisp) on top of Common Lisp.
+Before I started, I of course did some research and found [modern-mode in Allegro Lisp](https://franz.com/support/documentation/case.html "Allegro CL Case Modes") and [CLisp's case-sensitive-packages](https://clisp.sourceforge.io/impnotes/package-case.html). Allegro addresses the same problem, but does so with a massive intrusion into the Lisp runtime. I have not used Allegro, I don't have it, but as I understand what I read, one can have either "modern" or "legacy" binary, and the two are not mixable. By the way, I do warmly suggest reading that page as a good summary of the problems which we have to address and reasons for doing this. Personally, I wish to implement a case-sensitive Lisp dialect (Emacs Lisp) on top of Common Lisp.
 
 The question of case sensitivity in Common Lisp has surfaced repeatedly over the decades, with two notable prior designs occupying different points in the tradeoff space:
 
