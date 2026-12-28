@@ -20,7 +20,8 @@ bench:
 		--eval '(push (truename ".") asdf:*central-registry*)' \
 		--eval '(ql:quickload :lisp-case)' \
 		--load 'bench/reader-cost.lisp' \
-		--load 'bench/defstruct-bench.lisp'
+		--load 'bench/defstruct-bench.lisp' \
+		--load 'bench/file-cost.lisp'
 
 clean:
 	rm -rf *.fasl src/*.fasl tests/*.fasl
