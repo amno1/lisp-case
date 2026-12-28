@@ -600,10 +600,52 @@
                 form)
             pkg)))
 
+(defun in-package-form-p (form)
+  "True if FORM is an IN-PACKAGE or IN-PACKAGE* form."
+  (and (consp form)
+       (member (first form) '(cl:in-package lisp-case:in-package*))
+       t))
+
+(defun read-time-in-package (form)
+  "Make the package named by the IN-PACKAGE form FORM current, so that later
+   forms are read in it. Return the form to compile in place of FORM."
+  (multiple-value-bind (normalized package) (normalize-in-package-form form)
+    (setf *package* package)
+    normalized))
+
+(defun read-time-body-form (form)
+  "Apply FORM, from the body of a compile-time EVAL-WHEN, while reading.
+   Return the form to compile in place of FORM."
+  (cond ((in-package-form-p form) (read-time-in-package form))
+        (t (eval form) form)))
+
+(defun read-time-eval-when (form)
+  "Apply the EVAL-WHEN form FORM while reading, if its situations include
+   compile time. Return the form to compile in place of FORM."
+  (let ((situations (second form)))
+    ;; :EXECUTE and EVAL bodies only run when the file is loaded.
+    (if (or (member :compile-toplevel situations)
+            (member 'compile situations))
+        (let ((body (mapcar #'read-time-body-form (cddr form))))
+          ;; Keep FORM itself unless an IN-PACKAGE in it was rewritten.
+          (if (every #'eq body (cddr form))
+              form
+              (list* (first form) situations body)))
+        form)))
+
+(defun read-time-toplevel (form)
+  "Apply what the top-level FORM has to do while reading. Return the form to
+   compile in place of FORM."
+  (case (and (consp form) (first form))
+    ((cl:defpackage lisp-case:defpackage*) (eval form) form)
+    ((cl:in-package lisp-case:in-package*) (read-time-in-package form))
+    ((cl:eval-when) (read-time-eval-when form))
+    (t form)))
+
 (defun read-dialect-file-forms (stream)
   "Read forms from STREAM under dialect reader, keeping *package* synchronized
-   when top-level DEFPACKAGE / DEFPACKAGE* / IN-PACKAGE forms are read (including
-   when wrapped in EVAL-WHEN (:COMPILE-TOPLEVEL ...)).
+   when top-level DEFPACKAGE / DEFPACKAGE* / IN-PACKAGE forms are read,
+   including when wrapped in EVAL-WHEN (:COMPILE-TOPLEVEL ...).
    Bodies of (EVAL-WHEN (:COMPILE-TOPLEVEL ...) ...) are evaluated here, at read
    time, so later forms read correctly; COMPILE-FILE* then compiles the same
    forms, so such bodies run at least twice (at read time and compile time, plus
@@ -611,48 +653,10 @@
    For example, (eval-when (:compile-toplevel) (defvar *x* (expensive-init)))
    runs expensive-init at read time and compile time. Keep them idempotent.
    :EXECUTE / EVAL situations are not evaluated here."
-  (let ((eof (list :eof))
-        (forms nil))
-    (labels ((handle-toplevel-form (f)
-               ;; Returns the form to keep (possibly normalized).
-               (if (consp f)
-                   (let ((op (first f)))
-                     (cond
-                       ((or (eq op 'cl:defpackage) (eq op 'lisp-case:defpackage*))
-                        (eval f)
-                        f)
-                       ((or (eq op 'cl:in-package) (eq op 'lisp-case:in-package*))
-                        (multiple-value-bind (norm pkg) (normalize-in-package-form f)
-                          (setf *package* pkg)
-                          norm))
-                       ((eq op 'cl:eval-when)
-                        (let ((situations (second f)))
-                          ;; Only compile-time situations affect later reads;
-                          ;; :execute/eval bodies run when the file is loaded.
-                          (when (or (member :compile-toplevel situations)
-                                    (member 'compile situations))
-                            (let ((new-body nil)
-                                  (changed nil))
-                              (dolist (body-form (cddr f))
-                                (let ((b-op (and (consp body-form) (first body-form))))
-                                  (cond
-                                    ((or (eq b-op 'cl:in-package) (eq b-op 'lisp-case:in-package*))
-                                     (multiple-value-bind (norm pkg) (normalize-in-package-form body-form)
-                                       (setf *package* pkg)
-                                       (unless (eq norm body-form) (setf changed t))
-                                       (push norm new-body)))
-                                    (t
-                                     (eval body-form)
-                                     (push body-form new-body)))))
-                              (when changed
-                                (setf f (list* op situations (nreverse new-body)))))))
-                        f)
-                       (t f)))
-                   f)))
-      (loop for form = (with-dialect-reader (eclector.reader:read stream nil eof))
-            until (eq form eof)
-            do (push (handle-toplevel-form form) forms)))
-    (nreverse forms)))
+  (loop with eof = (list :eof)
+        for form = (with-dialect-reader (eclector.reader:read stream nil eof))
+        until (eq form eof)
+        collect (read-time-toplevel form)))
 
 (defun compile-file* (pathname &rest args)
   "Read PATHNAME with Eclector, write the resolved forms to a temporary
