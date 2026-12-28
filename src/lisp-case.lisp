@@ -554,10 +554,11 @@
       (eclector.readtable:set-dispatch-macro-character
        rt #\# #\:
        (lambda (stream sub-char arg)
-         (if (eq (gethash *package* *package-case-modes* :legacy) :legacy)
-             (let ((eclector.reader:*readtable* upcasing-rt))
-               (funcall orig-sharpsign-colon stream sub-char arg))
-             (funcall orig-sharpsign-colon stream sub-char arg)))))
+         (let ((eclector.reader:*readtable*
+                 (if (eq (case-mode *package*) :legacy)
+                     upcasing-rt
+                     eclector.reader:*readtable*)))
+           (funcall orig-sharpsign-colon stream sub-char arg)))))
     rt))
 
 (defvar *dialect-readtable* (make-dialect-readtable))
