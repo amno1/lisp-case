@@ -147,21 +147,25 @@
       (prune-dead-package-modes table)
       (setf (gethash pkg table) mode))))
 
+(defun defpackage-case-mode (clause)
+  "Return the case mode that CLAUSE asks for. CLAUSE is the (:CASE-MODE mode)
+   option of DEFPACKAGE*, or NIL, which means :LEGACY."
+  (cond ((null clause) :legacy)
+        ((or (null (cdr clause)) (cddr clause))
+         (error "DEFPACKAGE*: (:case-mode) requires a single value (:legacy or ~
+                 :dialect), got ~S"
+                clause))
+        ((not (member (second clause) '(:legacy :dialect)))
+         (error "DEFPACKAGE*: :case-mode must be :legacy or :dialect, got ~S"
+                (second clause)))
+        (t (second clause))))
+
 (defmacro defpackage* (name &body options)
-  "Like CL:DEFPACKAGE but accepts (:case-mode :legacy | :dialect).
-   :legacy is the default, so existing packages need no change.
-   Note: Designed for SBCL where CL:DEFPACKAGE creates the package
-   at compile time."
-  (let* ((mode-clause (assoc :case-mode options))
-         (mode (cond ((null mode-clause) :legacy)
-                     ((or (null (cdr mode-clause)) (cddr mode-clause))
-                      (error "DEFPACKAGE*: (:case-mode) requires a single value (:legacy or :dialect), got ~S"
-                             mode-clause))
-                     ((not (member (second mode-clause) '(:legacy :dialect)))
-                      (error "DEFPACKAGE*: :case-mode must be :legacy or :dialect, got ~S"
-                             (second mode-clause)))
-                     (t (second mode-clause))))
-         (cl-options (remove :case-mode options :key #'car)))
+  "Like CL:DEFPACKAGE for the package NAME, but OPTIONS may also hold
+   (:case-mode :legacy | :dialect). :LEGACY is the default."
+  ;; Designed for SBCL, where CL:DEFPACKAGE creates the package at compile time.
+  (let ((mode (defpackage-case-mode (assoc :case-mode options)))
+        (cl-options (remove :case-mode options :key #'car)))
     `(progn
        (cl:defpackage ,name ,@cl-options)
        (eval-when (:compile-toplevel :load-toplevel :execute)
