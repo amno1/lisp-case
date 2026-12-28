@@ -289,34 +289,48 @@
                (setf (char result i) (funcall case-fn (char result i)))))
     result))
 
-;; Escape ranges are indices into the whole token. INTERPRET-SYMBOL receives only
-;; the symbol-name part, so shift the ranges by the length of the package prefix.
+;; Escape ranges are indices into the whole token. INTERPRET-SYMBOL receives
+;; only the symbol-name part, so the ranges are shifted by the prefix length.
+(declaim (inline symbol-name-offset))
+(defun symbol-name-offset (package-indicator symbol-name)
+  "Return the index in *CURRENT-TOKEN* at which SYMBOL-NAME starts.
+   PACKAGE-INDICATOR is the package part of the token."
+  (cond ((or (null package-indicator) (eq package-indicator :current)) 0)
+        ((eq package-indicator :keyword) 1)
+        ((stringp *current-token*)
+         (max 0 (- (length *current-token*) (length symbol-name))))
+        (t 0)))
+
+(declaim (inline shift-escape-range))
+(defun shift-escape-range (range offset length)
+  "Return RANGE, a (start . end) pair of token indices, as indices into a symbol
+   name of LENGTH characters that starts at OFFSET, or NIL if it is outside."
+  (declare (type sb-int:index offset)
+           (type sb-int:index length))
+  (let ((start (- (the sb-int:index (car range)) offset))
+        (end (- (the sb-int:index (cdr range)) offset)))
+    (if (= start end)
+        ;; A zero-length range, as in c||ar, is kept if it is inside the name.
+        (and (<= 0 start length)
+             (cons start start))
+        (let ((low (max 0 start))
+              (high (min length end)))
+          (and (< low high)
+               (cons low high))))))
+
 (defun symbol-escape-ranges (package-indicator symbol-name)
-  "The part of *CURRENT-ESCAPE-RANGES* that falls inside SYMBOL-NAME, as
-   (start . end) ranges relative to SYMBOL-NAME."
-  (let ((ranges *current-escape-ranges*))
-    (when ranges
-      (let ((offset (cond ((or (null package-indicator)
-                               (eq package-indicator :current))
-                           0)
-                          ((eq package-indicator :keyword) 1)
-                          ((stringp *current-token*)
-                           (max 0 (- (length *current-token*) (length symbol-name))))
-                          (t 0)))
-            (len (length symbol-name))
-            (shifted nil))
-        (dolist (r ranges (nreverse shifted))
-          (let ((r-start (car r))
-                (r-end (cdr r)))
-            (if (= r-start r-end)
-                ;; Keep zero-length ranges (c||ar) that fall inside SYMBOL-NAME.
-                (when (<= offset r-start (+ offset len))
-                  (let ((pos (- r-start offset)))
-                    (push (cons pos pos) shifted)))
-                (let ((start (max 0 (- r-start offset)))
-                      (end (min len (- r-end offset))))
-                  (when (< start end)
-                    (push (cons start end) shifted))))))))))
+  "Return the parts of *CURRENT-ESCAPE-RANGES* that fall inside SYMBOL-NAME, as
+   (start . end) pairs relative to SYMBOL-NAME. PACKAGE-INDICATOR is the package
+   part of the token."
+  (when *current-escape-ranges*
+    (loop with offset = (symbol-name-offset package-indicator symbol-name)
+          with length = (length symbol-name)
+          with inside = '()
+          for range in *current-escape-ranges*
+          for shifted = (shift-escape-range range offset length)
+          when shifted
+            do (push shifted inside)
+          finally (return (nreverse inside)))))
 
 ;;; =============================================================
 ;;; 5. Dialect resolver
