@@ -1004,22 +1004,21 @@
            table))
 
 (defun %remove-stale-struct-alias (struct-name package entry)
-  "Warn and remove stale alias ENTRY if its symbol still holds the recorded function."
-  (destructuring-bind (sym fn sfn) entry
-    (let* ((setter `(setf ,sym))
-           (owns-sym (or (not (fboundp sym))
-                         (and fn (eq (fdefinition sym) fn))))
-           (owns-setter (or (not (fboundp setter))
-                            (and sfn (eq (fdefinition setter) sfn)))))
-      (when (or owns-sym owns-setter)
+  "Remove the alias that ENTRY records, with a warning, where its symbol still
+   holds the recorded function. STRUCT-NAME and PACKAGE name the structure."
+  (destructuring-bind (symbol function setf-function) entry
+    (let* ((setter `(setf ,symbol))
+           (functionp (name-available-p symbol function))
+           (setterp (name-available-p setter setf-function)))
+      (when (or functionp setterp)
         (warn "Redefining DEFSTRUCT* ~S in ~A: removing stale alias ~S"
-              struct-name (package-name package) sym))
-      (when owns-sym
-        (when (and fn (fboundp sym))
-          (fmakunbound sym))
-        (setf (compiler-macro-function sym) nil))
-      (when owns-setter
-        (when (and sfn (fboundp setter))
+              struct-name (package-name package) symbol))
+      (when functionp
+        (when (and function (fboundp symbol))
+          (fmakunbound symbol))
+        (setf (compiler-macro-function symbol) nil))
+      (when setterp
+        (when (and setf-function (fboundp setter))
           (fmakunbound setter))
         (setf (compiler-macro-function setter) nil)))))
 
