@@ -222,7 +222,8 @@
   nil)
 
 (defun check-printer-internals (&optional (symbol 'sb-impl::output-symbol))
-  "Verify that SBCL's internal symbol printer hook SYMBOL is bound; signal a clear error otherwise."
+  "Return true if the SBCL internal function named SYMBOL is bound, and signal
+   an error that names the Lisp and SYMBOL otherwise."
   (unless (fboundp symbol)
     (error "SBCL internals not found on ~A ~A: ~S is missing or unbound"
            (lisp-implementation-type)
