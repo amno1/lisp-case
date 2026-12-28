@@ -1151,60 +1151,82 @@
 ;;; 11. REPL Integration
 ;;; =============================================================
 
-(defun repl (&key (in *standard-input*) (out *standard-output*) (install-printer t))
-  "Run an interactive read-eval-print loop using the lisp-case dialect reader.
-   Restores prior *package*, *readtable*, and printer patch state on exit."
-  (let ((was-patched (and (fboundp 'sb-impl::output-symbol)
-                          (fboundp 'lisp-case-output-symbol)
-                          (eq (fdefinition 'sb-impl::output-symbol)
-                              #'lisp-case-output-symbol)))
+(defun printer-patched-p ()
+  "True if SB-IMPL::OUTPUT-SYMBOL is the printer of lisp-case."
+  (and (fboundp 'sb-impl::output-symbol)
+       (fboundp 'lisp-case-output-symbol)
+       (eq (fdefinition 'sb-impl::output-symbol)
+           #'lisp-case-output-symbol)))
+
+(defun form-to-evaluate (form)
+  "Return the form to evaluate for FORM, which was read by the dialect reader.
+   This is FORM itself unless it is a CL:IN-PACKAGE form."
+  (if (and (consp form) (eq (first form) 'cl:in-package))
+      (values (normalize-in-package-form form))
+      form))
+
+(defun repl-read-form (in out eof)
+  "Read the next form for REPL from IN. Return the form, or EOF at the end of
+   the input, and true. A reader error is reported on OUT, the pending input is
+   dropped, and the two values are NIL."
+  (handler-case
+      (values (with-dialect-reader (eclector.reader:read in nil eof)) t)
+    (error (e)
+      (format out "~&Reader error: ~A~%" e)
+      (force-output out)
+      (when (listen in)
+        (clear-input in))
+      (values nil nil))))
+
+(defun repl-eval-print (form out)
+  "Evaluate FORM and print its values to OUT, one on each line. An error is
+   reported on OUT and not passed on."
+  (handler-case
+      (let* ((results (multiple-value-list (eval (form-to-evaluate form))))
+             (*print-length* nil)
+             (*print-level* nil))
+        (dolist (val results)
+          (prin1 val out)
+          (terpri out))
+        (force-output out))
+    (error (e)
+      (format out "~&Evaluation error: ~A~%" e)
+      (force-output out))))
+
+(defun repl-loop (in out)
+  "Read forms from IN, and evaluate and print each one to OUT, until the input
+   ends."
+  (loop with eof = (list :eof)
+        do (format out "~&~A[~(~A~)]> "
+                   (package-name *package*)
+                   (package-case-mode *package*))
+           (force-output out)
+           (multiple-value-bind (form readp) (repl-read-form in out eof)
+             (when readp
+               (when (eq form eof)
+                 (terpri out)
+                 (force-output out)
+                 (return nil))
+               (repl-eval-print form out)))))
+
+(defun repl (&key (in *standard-input*) (out *standard-output*)
+               (install-printer t))
+  "Run an interactive read-eval-print loop on the streams IN and OUT with the
+   lisp-case dialect reader. INSTALL-PRINTER true installs the printer patch for
+   the duration. *PACKAGE*, *READTABLE* and the patch are restored on exit."
+  (let ((patchp (and install-printer (not (printer-patched-p))))
         (*package* *package*)
-        (*readtable* *readtable*)
-        (eof (list :eof)))
+        (*readtable* *readtable*))
     (unwind-protect
          (progn
-           (when (and install-printer (not was-patched))
+           (when patchp
              (install-printer-patch))
            (format out "~&;;; lisp-case REPL (package: ~A, case-mode: ~S)~%"
                    (package-name *package*)
                    (package-case-mode *package*))
            (force-output out)
-           (loop
-            (format out "~&~A[~(~A~)]> "
-                    (package-name *package*)
-                    (package-case-mode *package*))
-            (force-output out)
-            (multiple-value-bind (form read-ok)
-                (handler-case
-                    (values (with-dialect-reader
-                                (eclector.reader:read in nil eof))
-                            t)
-                  (error (e)
-                    (format out "~&Reader error: ~A~%" e)
-                    (force-output out)
-                    (when (listen in)
-                      (clear-input in))
-                    (values nil nil)))
-              (when read-ok
-                (when (eq form eof)
-                  (terpri out)
-                  (force-output out)
-                  (return nil))
-                (handler-case
-                    (let* ((to-eval (if (and (consp form) (eq (first form) 'cl:in-package))
-                                        (values (normalize-in-package-form form))
-                                        form))
-                           (results (multiple-value-list (eval to-eval)))
-                           (*print-length* nil)
-                           (*print-level* nil))
-                      (dolist (val results)
-                        (prin1 val out)
-                        (terpri out))
-                      (force-output out))
-                  (error (e)
-                    (format out "~&Evaluation error: ~A~%" e)
-                    (force-output out)))))))
-      (when (and install-printer (not was-patched))
+           (repl-loop in out))
+      (when patchp
         (uninstall-printer-patch)))))
 
 (defun install-simple-mode (&optional (readtable *readtable*))
