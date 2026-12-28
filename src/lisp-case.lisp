@@ -780,7 +780,8 @@
    (both direct calls and FUNCALL #'DIALECT-FN) into calls to GENERATED-FN."
   (lambda (form env)
     (declare (ignore env))
-    (if (and (consp form) (eq (first form) 'funcall))
+    (if (and (consp form)
+             (eq (first form) 'funcall))
         (if (and (consp (second form))
                  (eq (first (second form)) 'function)
                  (equal (second (second form)) dialect-fn))
