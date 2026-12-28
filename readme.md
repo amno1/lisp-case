@@ -177,7 +177,6 @@ Because `defstruct` is the only standard macro that synthesizes new symbols via 
 
 * It reads the whole file before compiling it. During reading only top-level `defpackage`, `defpackage*`, `in-package`, `in-package*` and compile-time `eval-when` take effect. So `uiop:define-package` followed by `in-package` fails, and `#.` of a constant defined earlier in the same file needs `eval-when`.
 * It compiles a temporary copy of the file. `*compile-file-truename*` names that copy (and is `NIL` inside `#.`), and compiler notes and editor source locations point to it, although it is deleted afterwards.
-* Call it with `*print-base*` at its default of 10. With another base, numbers in your code are compiled wrongly.
 
 **Printer and REPL**
 

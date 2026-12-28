@@ -1666,14 +1666,39 @@ and return what it printed."
         (unwind-protect
              (assert (search "(A (1 1) #(1))" (run-in-fresh-sbcl fasl
                                                "(print (bq-run 1))")))
-          (delete-file fasl))))))))
+          (delete-file fasl))))
+
+    ;; =========================================================
+    ;; X. compile-file* under the caller's reader and printer settings
+    ;; =========================================================
+    ;; The source is read in *READ-BASE*, so 10 means VALUE. The two bases
+    ;; differ, and the :INVERT readtable would change the case of |zed|.
+    (loop for (print-base read-base value) in '((10 16 16) (16 10 10))
+          do (uiop:with-temporary-file (:pathname src :type "lisp")
+               (with-open-file (out src :direction :output
+                                        :if-exists :supersede)
+                 (write-line "(in-package :cl-user)" out)
+                 (write-line "(defparameter *x-value* '(10 |zed|))" out))
+               (let ((fasl (let ((*print-base* print-base)
+                                 (*read-base* read-base)
+                                 (*readtable* (copy-readtable nil)))
+                             (setf (readtable-case *readtable*) :invert)
+                             (compile-file* src :verbose nil))))
+                 (unwind-protect
+                      (progn
+                        (load* fasl)
+                        (assert (equal (symbol-value
+                                        (find-symbol "*X-VALUE*" :cl-user))
+                                       (list value (find-symbol "zed"
+                                                                :cl-user)))))
+                   (delete-file fasl)))))))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
   (let ((saved-output-symbol (fdefinition 'sb-impl::output-symbol)))
     (unwind-protect
          (progn
-           (format t "Running lisp-case test suite (Sections A-W)...~%")
+           (format t "Running lisp-case test suite (Sections A-X)...~%")
            ;; First run: un-muffled so any unexpected warnings/conflicts surface
            (run-tests-suite)
            ;; Verify K: printer is unpatched after run
@@ -1697,7 +1722,7 @@ and return what it printed."
            (assert (null (sb-ext:package-local-nicknames (find-package :legacy-pkg)))
                    () "Package-local nicknames for LEGACY-PKG were not cleaned up on second run")
 
-           (format t "All dialect tests (A-W) passed successfully.~%")
+           (format t "All dialect tests (A-X) passed successfully.~%")
            t)
       ;; Restore caller's exact prior sb-impl::output-symbol fdefinition
       (sb-ext:without-package-locks

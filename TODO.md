@@ -21,7 +21,6 @@ State: all pre-release blockers and pre-Quicklisp items are closed. What remains
 ## Post-release (ordered by value)
 
 - [ ] **CCL port** -- `ccl::write-pname` / `ccl::write-symbol`, `ccl:package-local-nicknames`, `sb-thread` replacement in `with-table-update`, `:if-feature :ccl` dispatch in `lisp-case.asd` (sketched in "Porting notes"). Also audit `sb-kernel:find-defstruct-description` fallback and deleted-package detection (`ccl:package-name` on deleted packages) across `defstruct*`, `prune-dead-package-modes`, and `printer.lisp`.
-- [ ] **Bind `*print-base*` and `*print-radix*` in `compile-file*`** -- with a base other than 10, the temporary file is written in that base and read back in base 10.
 - [ ] **Evaluate `install-simple-mode` placement** -- decide whether the CL3 `:invert` trick stays in `lisp-case` or moves to `lisp-case/extras` / a standalone utility. The changelog records it as a deferred decision.
 - [ ] **Optional ELS tool-paper writeup** -- lexically scoped case policy, escape-preserving resolution (`interpret-token` + `escape-ranges`), printer hook, CLHS macro-synthesis audit (only `defstruct` synthesizes), portable ANSI FASLs, benchmarks. Sections A-V are already the evidence base.
 

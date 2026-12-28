@@ -624,7 +624,12 @@
              (let ((empty-pkg (make-package (gensym "DIALECT-EMIT-") :use nil)))
                (unwind-protect
                     (with-open-file (out tmp :direction :output :if-exists :supersede)
+                      ;; The temporary file is written and read back
+                      ;; with standard settings, not the caller's.
                       (let ((*bypass-printer-patch* t)
+                            (*print-base* 10)
+                            (*print-radix* nil)
+                            (*readtable* (copy-readtable nil))
                             (*print-readably* t)
                             (*print-escape* t)
                             (*print-pretty* nil)
@@ -634,7 +639,8 @@
                           (cl:prin1 form out)
                           (terpri out))))
                  (delete-package empty-pkg)))
-             (let ((*readtable* (copy-readtable nil)))
+             (let ((*readtable* (copy-readtable nil))
+                   (*read-base* 10))
                (apply #'cl:compile-file tmp :output-file output-file rest-args)))
         (uiop:delete-file-if-exists tmp)))))
 

@@ -11,6 +11,7 @@ All notable changes to `lisp-case` are documented in this file.
 ### Fixed
 - A FASL made by `compile-file*` from a file with backquote no longer needs Eclector to load. Backquote and comma are now read into SBCL's own forms.
 - `defstruct*` returns the structure name, as `cl:defstruct` does.
+- `compile-file*` no longer miscompiles when the caller's `*print-base*`, `*read-base*` or readtable case differs from the standard one.
 - The CI test step runs `sbcl` instead of the implementation name that the setup action puts in `LISP`.
 - README: the FASL loading claim, the `#.` description, the order of the example, and the installation steps.
 
