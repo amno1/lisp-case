@@ -89,9 +89,10 @@
        (not (potential-number-p name))))
 
 (defun output-package-prefix-name (prefix stream)
-  "Output PREFIX string, preserving exact case, escaping if needed.
-   When printing readably, a prefix with lowercase letters is escaped so a
-   standard reader finds the package."
+  "Write PREFIX, the name of a package or of a local nickname, to STREAM with
+   its case kept, between vertical bars if it needs them. When printing
+   readably, a name with lowercase letters gets bars too, so that a standard
+   reader finds the package."
   (declare (type string prefix))
   (if (and (plusp (length prefix))
            (every #'graphic-identifier-char-p prefix)
