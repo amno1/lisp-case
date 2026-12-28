@@ -935,6 +935,18 @@
         (unless (eq d g)
           (list d (and (fboundp d) (fdefinition d)) nil))))))
 
+(defun initarg-entry (slot-name initargs)
+  "Return (T VALUE) for the entry in the plist INITARGS whose key names the slot
+   SLOT-NAME, or NIL if no key does. A key with exactly the same name wins over
+   one that differs only in case."
+  (loop with other-case = nil
+        for (key value) on initargs by #'cddr
+        when (and (symbolp key) (string-equal key (symbol-name slot-name)))
+          do (if (string= key slot-name)
+                 (return (list t value))
+                 (setf other-case (or other-case (list t value))))
+        finally (return other-case)))
+
 (defun apply-default-initargs-to-slots (slots default-initargs)
   "Apply DEFAULT-INITARGS plist (:slot-key initform ...) to SLOTS that do not
    specify an explicit initform. Prefers exact symbol-name match over
@@ -945,14 +957,7 @@
                 (let* ((slot-name (if (consp slot) (first slot) slot))
                        (has-initform (and (consp slot) (cdr slot)))
                        (default-entry
-                         (or (loop for (k v) on default-initargs by #'cddr
-                                   when (and (symbolp k)
-                                             (string= (symbol-name k) (symbol-name slot-name)))
-                                     return (list t v))
-                             (loop for (k v) on default-initargs by #'cddr
-                                   when (and (symbolp k)
-                                             (string-equal (symbol-name k) (symbol-name slot-name)))
-                                     return (list t v)))))
+                         (initarg-entry slot-name default-initargs)))
                   (cond
                     ((or has-initform (null default-entry)) slot)
                     ((consp slot) (list (first slot) (second default-entry)))
