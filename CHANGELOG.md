@@ -2,6 +2,18 @@
 
 All notable changes to `lisp-case` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- `bench/file-cost.lisp`, run by `make bench`, which times reading whole source files with SBCL's reader, Eclector and `lisp-case`.
+- A "Limitations" section and Eclector fork benchmark results in the README.
+
+### Fixed
+- A FASL made by `compile-file*` from a file with backquote no longer needs Eclector to load. Backquote and comma are now read into SBCL's own forms.
+- `defstruct*` returns the structure name, as `cl:defstruct` does.
+- The CI test step runs `sbcl` instead of the implementation name that the setup action puts in `LISP`.
+- README: the FASL loading claim, the `#.` description, the order of the example, and the installation steps.
+
 ## [0.3.0] - 2026-11-26
 
 ### Added

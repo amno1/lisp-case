@@ -6,11 +6,19 @@ Welcome to `lisp-case` - a cold case worth reopening!
 
 Puns aside, lisp-case provides a case-sensitive and case-preserving dialect of Common Lisp that operates at the lexical boundary, and is backwards-compatible with the existing Common Lisp code. 
 
-It means `foo`, `Foo`, and `FOO` are three different symbols in this dialect. Case sensitivity is controlled per package: `:dialect` packages are case-sensitive, while `:legacy` packages (the default) keep standard behaviour.
+It means `foo`, `Foo`, and `FOO` are three different symbols in this dialect. Case sensitivity is controlled per package: `:dialect` packages are case-sensitive, while `:legacy` packages (the default) keep standard behaviour. There are exceptions, listed under [Limitations](#limitations).
 
 The architecture is split in two: an implementation independent reader built on top of Eclector, and an implementation-specific printer patch. Unfortunately, it is impossible to achieve true WYSIWYG case-sensitivity without poking into printer internals, but at least we can do it entirely from an external package, so we don't need to fork the Lisp implementation. This package provides an implementation for SBCL, but I would be happy if someone would like to try it in other implementations.
 
 ## Quickstart
+
+`lisp-case` is not in Quicklisp, so clone it into your local projects first:
+
+```bash
+git clone https://github.com/amno1/lisp-case ~/quicklisp/local-projects/lisp-case
+```
+
+Then, in SBCL:
 
 ```lisp
 (ql:quickload :lisp-case)
@@ -24,14 +32,14 @@ The case-sensitivity is controllable per package.
 
 The reader emits **ANSI-compatible output**, which means standard Common Lisp symbols work as expected after the reader phase. The reader maps `car` to `CL:CAR` before the compiler sees it. Thus the compiler, CLOS, the package system, and the FASL loader remain unaffected.
 
-This is also relatively efficient since it incurs **zero runtime cost** since all the translation happens at read and print time. Compiled code runs at native ANSI speed, modulo printing. Reading is slightly more expensive, so if you call Lisp reader at runtime it is also slightly more expensive and printing is a bit more expensive.
+This is also relatively efficient since all the translation happens at read and print time, so compiled code runs at native ANSI speed, modulo printing. The one exception is a `defstruct*` keyword constructor called through `funcall` or `apply`, which goes through a small wrapper that remaps the keywords. Reading is slightly more expensive, so if you call Lisp reader at runtime it is also slightly more expensive and printing is a bit more expensive.
 
 To be as least intrusive as possible, the legacy is the default mode, i.e. every existing package stays in `:upcase` mode unless it explicitly opts in.
 
 The WYSIWYG printing guarantee is provided by `prin1` (and `print`, `format ~S`), which outputs lowercase for standard CL symbols in dialect mode (`car` rather than `CAR`) and escaped exact case for dialect symbols (`|foo|`, `|Foo|`). In accordance with ANSI CL 22.1.3.3.2, `princ` (and `format ~A`) outputs the characters of the symbol's `symbol-name` without package prefixes or vertical-bar delimiters (`CAR` for `cl:car`, `foo` for `|foo|`).
 
 Everything happens at read or print time, which means the compiler is unaware and independent of case sensitivity. 
-Since we don't touch the compiler, FASL files remain standard ANSI FASLs with no special loader or load-time translation. Files containing only standard forms and functions load into a pristine image without `:lisp-case`; files that define `defstruct*` structures need `:lisp-case` at load time (`%alias-struct` and the `:lisp-case.raw-constructors` symbols). Legacy packages are untouched, so Quicklisp and external libraries keep working after `:lisp-case` is loaded.
+Since we don't touch the compiler, FASL files remain standard ANSI FASLs with no special loader or load-time translation. A FASL from a file without `defpackage*` or `defstruct*` forms loads into an SBCL without `:lisp-case`. The other two need `:lisp-case` at load time: `defpackage*` records the case mode of the package, and `defstruct*` creates its aliases. Since a dialect package is normally declared with `defpackage*`, expect to load `:lisp-case` before your FASLs. Legacy packages are untouched, so Quicklisp and external libraries keep working after `:lisp-case` is loaded.
 
 ## REPL Scope and Usage
 
@@ -85,7 +93,7 @@ In a legacy package, the tokens `defpackage*` and `in-package*` (unqualified, un
 
 Note on `read-from-string*`: Like `cl:read-from-string`, `read-from-string*` accepts `:start` and `:end` bounding index designators. By default, empty input returns `NIL` (diverging from `cl:read-from-string`, which defaults `eof-error-p` to true); pass `:eof-error-p t` to signal `end-of-file` on empty input or `:eof-value <val>` for a custom return value. Callers requiring whitespace preservation should invoke `eclector.reader:read-from-string` directly.
 
-`#.` reader-eval is not intercepted by the dialect reader. A `#.` form inside a dialect file is evaluated with `*package*` set but using the standard `:upcase` reader for any new symbols it interns. Use `eval*` or `compile-file*` for dialect-aware code generation.
+The form after `#.` is read by the dialect reader and then evaluated with `*package*` bound to the current package. Only code inside it that calls `cl:read` or `cl:read-from-string` itself gets the standard `:upcase` reader.
 
 ### Macro symbol synthesis: why only `defstruct*` is shadowed
 
@@ -120,6 +128,10 @@ When active, dialect symbols print case-sensitively, preserving mixed-case packa
 ## Example
 
 ```lisp
+(lisp-case:defpackage* :my-app
+  (:use :cl :lisp-case)
+  (:case-mode :dialect))
+
 (in-package* :my-app)
 
 (defstruct* user-data
@@ -147,9 +159,39 @@ When active, dialect symbols print case-sensitively, preserving mixed-case packa
 
 Because `defstruct` is the only standard macro that synthesizes new symbols via string concatenation, `defstruct*` intercepts that generation so the accessors, predicates, copiers, and constructors get the right case and accept both case styles for keyword arguments across the full option set (`:conc-name`, `:constructor`, `:predicate`, `:copier`, `:include`, `:default-initargs`, `:type`, `:named`, `:initial-offset`, `:print-object`, `:print-function`). Bare `(:constructor)` with no value is rejected (omit `:constructor` for the default `make-<name>` constructor, or pass `(:constructor nil)` to suppress constructor generation). For `(:include ...)` structures, aliases for inherited slots are discovered from SBCL's `defstruct-description`; when compiling a child struct in a separate file whose parent FASL has not yet been loaded into the compile-time image, the `:load-toplevel` pass completes the inherited-slot aliases when the FASL loads.
 
+## Limitations
+
+**Names that lose their case or are shared**
+
+* In a `:dialect` package these `LOOP` words read as one symbol each, with an uppercase name, shared by all dialect packages: `above across always appending as being below by collect collecting counting doing downfrom downto each else end external-symbol external-symbols finally for from hash-key hash-keys hash-value hash-values in initially into it maximize maximizing minimize minimizing named nconcing never of of-type on present-symbol present-symbols repeat sum summing symbols then thereis to until upfrom upto using while with`. `(symbol-name 'end)` is `"END"`, and two packages that both `(defun to ...)` redefine the same function. Local variables with these names work, but don't use them for your own functions or global variables. Writing `|to|` gives a package its own symbol, but then `LOOP` in that package no longer understands `to`.
+* For a name inherited from `COMMON-LISP` or from a used legacy package, the all-lowercase and all-uppercase spellings mean the same symbol: `car` and `CAR` are both `CL:CAR`, while `Car` is your own symbol.
+* A designator such as `#:run` in `defpackage*` is read with the case mode of the package you are in when you write the form, usually `CL-USER`, so it names `"RUN"` while `(defun run ...)` in the new package defines `run`. Write `(:export "run")`.
+* Only `defstruct` is shadowed. A library macro that builds names from your symbols can give mixed results, such as `ready-P`.
+
+**Where the dialect reader is not used**
+
+* Only `read-from-string*`, `compile-file*`, `load*`, `repl` and the optional REPL patch use it. `cl:load`, `cl:compile-file`, ASDF, and evaluation from SLIME or Sly use the standard reader. There is no ASDF component type for dialect files.
+* Reader macros set in `cl:*readtable*`, including those from `named-readtables`, have no effect on dialect source.
+
+**`compile-file*`**
+
+* It reads the whole file before compiling it. During reading only top-level `defpackage`, `defpackage*`, `in-package`, `in-package*` and compile-time `eval-when` take effect. So `uiop:define-package` followed by `in-package` fails, and `#.` of a constant defined earlier in the same file needs `eval-when`.
+* It compiles a temporary copy of the file. `*compile-file-truename*` names that copy (and is `NIL` inside `#.`), and compiler notes and editor source locations point to it, although it is deleted afterwards.
+* Call it with `*print-base*` at its default of 10. With another base, numbers in your code are compiled wrongly.
+
+**Printer and REPL**
+
+* The printer patch changes printing for the whole image, and it relies on an SBCL internal.
+* `*print-case*` is ignored for symbols printed by the dialect printer.
+* `lisp-case:repl` is minimal: errors are reported without a debugger, and the history variables such as `*` and `+` are not set.
+
+**Threads**
+
+* Redefining a `defstruct*` from several threads at once is not synchronized.
+
 ## Status
 
-This is the 0.3.0 release; see [TODO.md](TODO.md) for post-release items (external `el-fmt` audit, non-SBCL ports, and optional paper writeup).
+This is version 0.3.0 plus the fixes listed under "Unreleased" in the [CHANGELOG](CHANGELOG.md). My own projects have since moved to a different approach (a modified SBCL), so `lisp-case` is not actively developed. See [TODO.md](TODO.md) for open items.
 
 * [x] Per-package case modes
 * [x] Eclector-based reader with escape preservation
@@ -175,8 +217,8 @@ The question of case sensitivity in Common Lisp has surfaced repeatedly over the
 
 ## Requirements
 
-* **SBCL 2.6.9 (tested locally; CI configured for 2.4.11 / 2.5.11 / 2.6.9).** `lisp-case` is currently **SBCL-only**. If `sb-impl::output-symbol` is missing in an incompatible SBCL build, `install-printer-patch` and `uninstall-printer-patch` signal an error naming the running SBCL version rather than failing silently. Other implementations are welcome as ports -- see **Porting notes** below.
-* **[Eclector](https://github.com/s-expressionists/Eclector)** (via Quicklisp) -- required for custom reader token interpretation.
+* **SBCL** (tested locally on 2.6.11; CI is configured for 2.4.11 / 2.5.11 / 2.6.9). `lisp-case` is currently **SBCL-only**. If `sb-impl::output-symbol` is missing in an incompatible SBCL build, `install-printer-patch` and `uninstall-printer-patch` signal an error naming the running SBCL version rather than failing silently. Other implementations are welcome as ports -- see **Porting notes** below.
+* **[Eclector](https://github.com/s-expressionists/Eclector) 0.13.0 or newer** (via Quicklisp) -- required for custom reader token interpretation. If your Quicklisp dist is too old to have it, run `(ql:update-dist "quicklisp")`.
 
 ## Porting notes
 
@@ -188,7 +230,8 @@ The architecture is deliberately split into a portable core and an implementatio
   * The static resolution table for `COMMON-LISP`, lambda-list keywords, and `LOOP` keywords.
   * File compilation, loading, and the portable dialect REPL (`read-from-string*`, `eval*`, `compile-file*`, `load*`, `repl`).
 
-* **SBCL-specific (`src/printer.lisp`, `sb-thread` mutex, `defstruct*` slot introspection, and `install-repl-patch`):**
+* **SBCL-specific (`src/printer.lisp`, backquote forms, `sb-thread` mutex, `defstruct*` slot introspection, and `install-repl-patch`):**
+  * **Backquote (`sb-int:quasiquote`, `sb-int:unquote`):** The reader methods in `src/lisp-case.lisp` build SBCL's own forms, so that FASLs don't depend on Eclector.
   * **Printer hook (`sb-impl::output-symbol`):** Intercepts symbol printing so dialect symbols print case-sensitively and standard CL symbols print in lowercase when in a `:dialect` package.
   * **Package-local nicknames (`sb-ext:package-local-nicknames`):** Used by the printer prefix generator to respect local package nicknames.
   * **Table update mutex (`sb-thread:make-mutex`, `sb-thread:with-recursive-lock`):** Used by `with-table-update` in `src/lisp-case.lisp` for copy-on-write updates (easily replaced with Bordeaux Threads on other implementations).
@@ -209,10 +252,22 @@ The architecture is deliberately split into a portable core and an implementatio
                  (:file "printer-sbcl" :if-feature :sbcl)
                  (:file "printer-ccl"  :if-feature :ccl))
     ```
+
 ## Performance
 
-Due to use of Eclector, the provided lisp-reader is ~3.5x ~ 7.5x slower than built-in SBCL reader. Measured against plain Eclector via `make bench`, resolver overhead varies by token kind (lowest on escaped/user symbols and literals, higher on inherited CL symbols that perform an uppercase fallback lookup); the bulk of the 3.5x-7.5x figure is Eclector's own overhead vs SBCL's reader. If you want somewhat better performance,
-[my own fork](https://github.com/amno1/Eclector) of Eclector is slightly faster, somewhere ~2.5x ~ 3.5x slower than SBCL's.
+Due to use of Eclector, the provided lisp-reader is around 4x slower than the built-in SBCL reader, and most of that is Eclector itself. The resolver's own overhead varies by token kind: it is lowest on escaped and user symbols and literals, and highest on inherited CL symbols, which need an uppercase fallback lookup.
+
+[My own fork](https://github.com/amno1/Eclector) of Eclector is somewhat faster than the [original](https://github.com/s-expressionists/Eclector). To use it, clone it into `~/quicklisp/local-projects/`; the test suite passes with both.
+
+Time to read a whole source file in a `:dialect` package, as a multiple of the time SBCL's reader takes for the same file (lower is better):
+
+| File                         | Original: Eclector alone | Original: lisp-case | Fork: Eclector alone | Fork: lisp-case |
+|------------------------------|--------------------------|---------------------|----------------------|-----------------|
+| `src/lisp-case.lisp`         | 3.8x                     | 4.1x                | 3.1x                 | 3.7x            |
+| `src/printer.lisp`           | 4.1x                     | 4.4x                | 3.3x                 | 3.8x            |
+| `bench/defstruct-bench.lisp` | 4.3x                     | 4.6x                | 3.4x                 | 4.0x            |
+
+So with the fork, reading takes about 20% less time with Eclector alone and about 10-13% less with `lisp-case`. Measured in December 2026 on one x86-64 laptop with SBCL 2.6.11, median of three runs pinned to one core, with original Eclector 0.13.0 (August 2026 snapshot) and the fork at commit `a2a050b`. Newer Eclector releases were not measured. `make bench` runs this comparison for the Eclector you have loaded, along with per-token and `defstruct*` benchmarks.
 
 ## License
 
