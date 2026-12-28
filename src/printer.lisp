@@ -22,24 +22,25 @@
 (defun output-escaped-token (name stream)
   "Output NAME surrounded with |'s and with embedded |'s or \\'s escaped."
   (declare (type string name))
-  (write-char #\| stream)
+  (write-char #\Vertical_Line stream)
   (if (and (not (find #\\ name :test #'char=))
-           (not (find #\| name :test #'char=)))
+           (not (find #\Vertical_Line name :test #'char=)))
       (write-string name stream)
       (loop for i from 0 below (length name)
             for char = (char name i)
-            do (when (or (char= char #\\) (char= char #\|))
+            do (when (or (char= char #\\) (char= char #\Vertical_Line))
                  (write-char #\\ stream))
                (write-char char stream)))
-  (write-char #\| stream))
+  (write-char #\Vertical_Line stream))
 
 (defparameter *ascii-identifier-char-table*
   (let ((table (make-array 128 :element-type 'bit :initial-element 0)))
     (dotimes (code 128 table)
       (let ((ch (code-char code)))
         (when (and (graphic-char-p ch)
-                   (not (member ch '(#\: #\Space #\| #\\ #\Tab #\Newline
-                                     #\" #\; #\( #\) #\' #\` #\, #\#))))
+                   (not (member ch '(#\: #\Space #\Vertical_Line #\\ #\Tab
+                                     #\Newline #\" #\; #\( #\) #\' #\` #\,
+                                     #\#))))
           (setf (sbit table code) 1))))))
 
 (declaim (inline graphic-identifier-char-p))
