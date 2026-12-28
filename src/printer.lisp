@@ -39,14 +39,17 @@
   (write-char #\Vertical_Line stream))
 
 (defparameter *ascii-identifier-char-table*
-  (let ((table (make-array 128 :element-type 'bit :initial-element 0)))
-    (dotimes (code 128 table)
-      (let ((ch (code-char code)))
-        (when (and (graphic-char-p ch)
-                   (not (member ch '(#\: #\Space #\Vertical_Line #\\ #\Tab
-                                     #\Newline #\" #\; #\( #\) #\' #\` #\,
-                                     #\#))))
-          (setf (sbit table code) 1))))))
+  (loop with table = (make-array 128 :element-type 'bit :initial-element 0)
+        for code below 128
+        for char = (code-char code)
+        when (and (graphic-char-p char)
+                  (not (member char '(#\: #\Space #\Vertical_Line #\\ #\Tab
+                                      #\Newline #\" #\; #\( #\) #\' #\` #\,
+                                      #\#))))
+          do (setf (sbit table code) 1)
+        finally (return table))
+  "One bit for each ASCII code, set if that character can be part of a symbol
+   name that is written without vertical bars.")
 
 (declaim (inline graphic-identifier-char-p))
 (defun graphic-identifier-char-p (char)
