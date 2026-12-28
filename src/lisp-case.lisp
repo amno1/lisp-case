@@ -58,6 +58,12 @@
 
 (defvar *package-case-modes* (make-hash-table :test 'eq))
 
+(declaim (inline case-mode))
+(defun case-mode (package)
+  "Return the case mode of PACKAGE. It is :LEGACY if no mode was set, and also
+   if PACKAGE is NIL."
+  (gethash package *package-case-modes* :legacy))
+
 (defun copy-table (table)
   (let ((new (make-hash-table :test (hash-table-test table)
                               :size (max 16 (hash-table-count table)))))
@@ -323,82 +329,97 @@
         ((null package-indicator) nil)
         (t (find-package-case-insensitive package-indicator))))
 
-(defun resolve-dialect-symbol (package-indicator symbol-name internp &optional resolved-package)
-  "RESOLVED-PACKAGE, if given, is the package PACKAGE-INDICATOR designates."
-  (let* ((explicitp (not (or (null package-indicator)
-                             (eq package-indicator :current))))
-         (package (or resolved-package
-                      (indicator-package package-indicator)
-                      (error "No package named ~A" package-indicator))))
+(declaim (inline legacy-upcase-symbol))
+(defun legacy-upcase-symbol (symbol-name has-lower package)
+  "Return the symbol and status that the upcased SYMBOL-NAME finds in PACKAGE,
+   if that symbol's package is :LEGACY, and NIL and NIL otherwise. HAS-LOWER is
+   true if SYMBOL-NAME has lowercase letters."
+  (multiple-value-bind (symbol status)
+      (if has-lower
+          (find-symbol (string-upcase symbol-name) package)
+          (values nil nil))
+    (if (and status (eq (case-mode (symbol-package symbol)) :legacy))
+        (values symbol status)
+        (values nil nil))))
+
+(defun not-external-error (symbol package)
+  "Signal that SYMBOL is not external in PACKAGE."
+  (error "Symbol ~S is not external in ~A" symbol package))
+
+(defun not-found-error (symbol-name package)
+  "Signal that PACKAGE has no symbol named SYMBOL-NAME."
+  (error "Symbol ~A not found in ~A" symbol-name package))
+
+(declaim (inline resolve-qualified))
+(defun resolve-qualified (symbol-name package internp has-lower)
+  "Resolve SYMBOL-NAME, which has no uppercase letters and was written with a
+   prefix for PACKAGE. INTERNP is false for a single colon, which only reaches
+   external symbols. HAS-LOWER is true if SYMBOL-NAME has lowercase letters."
+  (multiple-value-bind (symbol status) (find-symbol symbol-name package)
+    (cond ((eq status :external) symbol)
+          (status (if internp symbol (not-external-error symbol package)))
+          (t (multiple-value-bind (upcased upcased-status)
+                 (legacy-upcase-symbol symbol-name has-lower package)
+               (cond (upcased-status
+                      (if (or internp (eq upcased-status :external))
+                          upcased
+                          (not-external-error upcased package)))
+                     (internp (intern symbol-name package))
+                     (t (not-found-error symbol-name package))))))))
+
+(declaim (inline resolve-unqualified))
+(defun resolve-unqualified (symbol-name package internp has-lower)
+  "Resolve SYMBOL-NAME, which has no uppercase letters and no package prefix,
+   in the current package PACKAGE. If INTERNP is true the symbol may be
+   interned. HAS-LOWER is true if SYMBOL-NAME has lowercase letters."
+  ;; With INTERNP true, FIND-SYMBOL has already missed in the caller.
+  (multiple-value-bind (symbol status)
+      (if internp
+          (values nil nil)
+          (find-symbol symbol-name package))
+    (unless status
+      (multiple-value-setq (symbol status)
+        (gethash symbol-name *resolution-table*)))
+    (unless status
+      (multiple-value-setq (symbol status)
+        (legacy-upcase-symbol symbol-name has-lower package)))
+    (cond (status symbol)
+          (internp (intern symbol-name package))
+          (t (not-found-error symbol-name package)))))
+
+(declaim (inline resolve-external))
+(defun resolve-external (symbol-name package)
+  "Return the external symbol of PACKAGE named SYMBOL-NAME."
+  (multiple-value-bind (symbol status) (find-symbol symbol-name package)
+    (cond ((eq status :external) symbol)
+          (status (not-external-error symbol package))
+          (t (not-found-error symbol-name package)))))
+
+(defun resolve-dialect-symbol (package-indicator symbol-name internp
+                               &optional resolved-package)
+  "Return the symbol that a token stands for when it is read in a :DIALECT
+   package. PACKAGE-INDICATOR is the package part of the token, SYMBOL-NAME is
+   the name as written, and INTERNP is true if the symbol may be interned.
+   RESOLVED-PACKAGE, if given, is the package PACKAGE-INDICATOR designates."
+  (let ((explicitp (not (or (null package-indicator)
+                            (eq package-indicator :current))))
+        (package (or resolved-package
+                     (indicator-package package-indicator)
+                     (error "No package named ~A" package-indicator))))
     ;; Fast path: an unqualified token that already names a symbol in PACKAGE
     ;; needs neither a case scan nor a table lookup.
     (when (and (not explicitp) internp)
-      (multiple-value-bind (s status) (find-symbol symbol-name package)
+      (multiple-value-bind (symbol status) (find-symbol symbol-name package)
         (when status
-          (return-from resolve-dialect-symbol s))))
+          (return-from resolve-dialect-symbol symbol))))
     (multiple-value-bind (has-upper has-lower) (scan-symbol-case symbol-name)
       (cond
-        ;; No uppercase:
-        ((not has-upper)
-         ;; Explicit package: standard ANSI colon semantics (single-colon requires :external;
-         ;; double-colon accesses internals or interns as :internal without
-         ;; exporting).
-         (if explicitp
-             (multiple-value-bind (s status) (find-symbol symbol-name package)
-               (cond
-                 ((eq status :external) s)
-                 (status
-                  (if internp
-                      s
-                      (error "Symbol ~S is not external in ~A" s package)))
-                 (t
-                  (multiple-value-bind (up-s up-status)
-                      (if has-lower
-                          (find-symbol (string-upcase symbol-name) package)
-                          (values nil nil))
-                    (cond
-                      ((and up-status
-                            (eq (gethash (symbol-package up-s) *package-case-modes* :legacy) :legacy))
-                       (if (or internp (eq up-status :external))
-                           up-s
-                           (error "Symbol ~S is not external in ~A" up-s package)))
-                      (internp
-                       (intern symbol-name package))
-                      (t
-                       (error "Symbol ~A not found in ~A" symbol-name
-                              package)))))))
-             ;; Current package: when INTERNP is true, the fast path above already
-             ;; checked FIND-SYMBOL and missed.
-             (multiple-value-bind (s status)
-                 (if internp
-                     (values nil nil)
-                     (find-symbol symbol-name package))
-               (if status
-                   s
-                   (multiple-value-bind (reg-sym reg-present-p)
-                       (gethash symbol-name *resolution-table*)
-                     (if reg-present-p
-                         reg-sym
-                         (multiple-value-bind (up-s up-status)
-                             (if has-lower
-                                 (find-symbol (string-upcase symbol-name) package)
-                                 (values nil nil))
-                           (if (and up-status
-                                    (eq (gethash (symbol-package up-s) *package-case-modes* :legacy) :legacy))
-                               up-s
-                               (if internp
-                                   (intern symbol-name package)
-                                   (error "Symbol ~A not found in ~A" symbol-name package))))))))))
-        ;; Mixed or uppercase: intern exactly if internp; otherwise require
-        ;; :external.
-        (internp
-         (intern symbol-name package))
-        (t
-         (multiple-value-bind (s status) (find-symbol symbol-name package)
-           (cond
-             ((eq status :external) s)
-             (status (error "Symbol ~S is not external in ~A" s package))
-             (t (error "Symbol ~A not found in ~A" symbol-name package)))))))))
+        ;; A name with uppercase letters is taken exactly as written.
+        ((and has-upper internp) (intern symbol-name package))
+        (has-upper (resolve-external symbol-name package))
+        (explicitp
+         (resolve-qualified symbol-name package internp has-lower))
+        (t (resolve-unqualified symbol-name package internp has-lower))))))
 
 ;;; =============================================================
 ;;; 6. INTERPRET-SYMBOL: the resolver method
@@ -411,12 +432,6 @@
       (multiple-value-bind (has-upper has-lower) (scan-symbol-case symbol-name)
         (declare (ignore has-upper))
         (if has-lower (string-upcase symbol-name) symbol-name))))
-
-(declaim (inline case-mode))
-(defun case-mode (package)
-  "Return the case mode of PACKAGE. It is :LEGACY if no mode was set, and also
-   if PACKAGE is NIL."
-  (gethash package *package-case-modes* :legacy))
 
 (declaim (inline name-escape-ranges))
 (defun name-escape-ranges (package-indicator symbol-name)
