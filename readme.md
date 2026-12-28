@@ -4,11 +4,11 @@
 
 Welcome to `lisp-case` - a cold case worth reopening! 
 
-Puns aside, lisp-case provides a case-sensitive and case-preserving dialect of Common Lisp that operates entirely at the lexical boundary, and is backwards-compatible with the existing Common Lisp code. 
+Puns aside, lisp-case provides a case-sensitive and case-preserving dialect of Common Lisp that operates at the lexical boundary, and is backwards-compatible with the existing Common Lisp code. 
 
 It means `foo`, `Foo`, and `FOO` are three different symbols in this dialect. Case sensitivity is controlled per package: `:dialect` packages are case-sensitive, while `:legacy` packages (the default) keep standard behaviour.
 
-The architecture is split in two: an implementation independent reader built on top of Eclector, and an implementation-specific printer patch. Unfortunately, it is impossible to achieve true WYSIWYG case-sensitivity without poking into printer internals, at least we can do it entirely from an external package, so we don't need to fork the Lisp implementation. This package provides an implementation for SBCL, but I would be happy if someone would like to try it in other implementations. 
+The architecture is split in two: an implementation independent reader built on top of Eclector, and an implementation-specific printer patch. Unfortunately, it is impossible to achieve true WYSIWYG case-sensitivity without poking into printer internals, but at least we can do it entirely from an external package, so we don't need to fork the Lisp implementation. This package provides an implementation for SBCL, but I would be happy if someone would like to try it in other implementations.
 
 ## Quickstart
 
