@@ -39,6 +39,19 @@ followed by ARGUMENTS."
          "--noinform" "--no-sysinit" "--no-userinit" "--non-interactive"
          arguments))
 
+(defun registry-arguments (system)
+  "Return the arguments that let a fresh SBCL with ASDF loaded find SYSTEM and
+the systems it depends on."
+  ;; Loading Quicklisp's setup.lisp there is not an option: Roswell's copy only
+  ;; loads in an SBCL that ros started.
+  (loop for needed in (asdf:required-components system
+                                                :other-systems t
+                                                :component-type 'asdf:system)
+        for directory = (asdf:system-source-directory needed)
+        when directory
+          nconc (list "--eval" (format nil "(push ~S asdf:*central-registry*)"
+                                       (namestring directory)))))
+
 (defun run-in-fresh-sbcl (fasl form)
   "Load FASL into a new SBCL without init files, evaluate the string FORM there,
 and return what it printed."
@@ -1321,17 +1334,9 @@ and return what it printed."
                                        :package :ctor-fasl-test)
                                 '(1 2 3 4 5 6 7 8)))
                  ;; Cross-process verification: load both FASLs in a fresh SBCL
-                 (let* ((ql-pkg (find-package :ql))
-                        (ql-home-sym (and ql-pkg (find-symbol "*QUICKLISP-HOME*" ql-pkg)))
-                        (ql-setup (and ql-home-sym (boundp ql-home-sym)
-                                       (merge-pathnames "setup.lisp" (symbol-value ql-home-sym))))
-                        (sys-dir (asdf:system-source-directory :lisp-case))
-                        (cmd (append (fresh-sbcl-command)
-                                     (when (and ql-setup (probe-file ql-setup))
-                                       (list "--load" (namestring ql-setup)))
-                                     (list "--eval" "(require :asdf)"
-                                           "--eval" (format nil "(push ~S asdf:*central-registry*)" (namestring sys-dir))
-                                           "--eval" "(asdf:load-system :lisp-case :verbose nil)"
+                 (let* ((cmd (append (fresh-sbcl-command "--eval" "(require :asdf)")
+                                     (registry-arguments "lisp-case")
+                                     (list "--eval" "(asdf:load-system :lisp-case :verbose nil)"
                                            "--eval" (format nil "(load ~S)" (namestring fasl-a))
                                            "--eval" (format nil "(load ~S)" (namestring fasl-b))
                                            "--eval" "(let ((n1 (funcall (find-symbol \"make-cf-in-a\" :ctor-fasl-test) 1 2))
