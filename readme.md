@@ -216,7 +216,7 @@ The question of case sensitivity in Common Lisp has surfaced repeatedly over the
 
 ## Requirements
 
-* **SBCL** (tested locally on 2.6.11; CI is configured for 2.4.11 / 2.5.11 / 2.6.9). `lisp-case` is currently **SBCL-only**. If `sb-impl::output-symbol` is missing in an incompatible SBCL build, `install-printer-patch` and `uninstall-printer-patch` signal an error naming the running SBCL version rather than failing silently. Other implementations are welcome as ports -- see **Porting notes** below.
+* **SBCL** (tested locally on 2.6.11; CI is configured for 2.5.11 / 2.6.9). `lisp-case` is currently **SBCL-only**. If `sb-impl::output-symbol` is missing in an incompatible SBCL build, `install-printer-patch` and `uninstall-printer-patch` signal an error naming the running SBCL version rather than failing silently. Other implementations are welcome as ports -- see **Porting notes** below.
 * **[Eclector](https://github.com/s-expressionists/Eclector) 0.13.0 or newer** (via Quicklisp) -- required for custom reader token interpretation. If your Quicklisp dist is too old to have it, run `(ql:update-dist "quicklisp")`.
 
 ## Porting notes
