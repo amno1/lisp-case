@@ -276,7 +276,8 @@
   (check-printer-internals 'sb-impl::output-symbol)
   (let ((target (or *printer-patch-saved* *original-output-symbol*)))
     (unless target
-      (error "Cannot uninstall printer patch on ~A ~A: original sb-impl::output-symbol was not captured"
+      (error "Cannot uninstall printer patch on ~A ~A: original ~
+              sb-impl::output-symbol was not captured"
              (lisp-implementation-type)
              (lisp-implementation-version)))
     (sb-ext:without-package-locks
