@@ -127,10 +127,9 @@
       (error "No package named ~S" package-indicator)))
 
 (defun package-case-mode (package)
-  (let ((pkg (if (packagep package) package (find-package-case-insensitive package))))
-    (if pkg
-        (gethash pkg *package-case-modes* :legacy)
-        :legacy)))
+  "Return the case mode, :LEGACY or :DIALECT, of the package that the designator
+   PACKAGE names. It is :LEGACY if there is no such package."
+  (case-mode (find-package-case-insensitive package)))
 
 (defun prune-dead-package-modes (table)
   "Remove entries from TABLE whose key is a deleted package."
