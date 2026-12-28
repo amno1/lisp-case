@@ -802,41 +802,49 @@
             form)
         (cons generated-fn (rest form)))))
 
-(defun alias-generated (package dialect-name generated-name &optional (setf-p t) old-entries)
-  "If GENERATED-NAME exists in PACKAGE, forward compiler-macros for
-   DIALECT-NAME (and `(setf ,DIALECT-NAME)` when SETF-P is true) to
-   GENERATED-NAME at compile time, and bind fdefinitions once
-   GENERATED-NAME is fbound.
-   Does not intern DIALECT-NAME unless GENERATED-NAME exists.
-   Aliases recorded in OLD-ENTRIES (from a previous definition of the same
-   struct) are refreshed; functions the user installed on DIALECT-NAME are left alone.
-   Returns (d fn sfn) when DIALECT-NAME is a distinct alias symbol, or NIL."
-  (let ((g (find-symbol generated-name package)))
-    (when g
-      (let ((d (intern dialect-name package)))
-        (unless (eq d g)
-          (let* ((old-entry (assoc d old-entries :test #'eq))
-                 (old-fn (second old-entry))
-                 (old-sfn (third old-entry))
-                 (sd `(setf ,d))
-                 (sg `(setf ,g))
-                 (owns-fn (or (not (fboundp d))
-                              (and old-fn (eq (fdefinition d) old-fn))))
-                 (owns-sfn (and setf-p
-                                (or (not (fboundp sd))
-                                    (and old-sfn (eq (fdefinition sd) old-sfn))))))
-            (when owns-fn
-              (setf (compiler-macro-function d) (%forward-compiler-macro d g))
-              (when (fboundp g)
-                (setf (fdefinition d) (fdefinition g))))
-            (when owns-sfn
-              (setf (compiler-macro-function sd) (%forward-compiler-macro sd sg))
-              (when (fboundp sg)
-                (setf (fdefinition sd) (fdefinition sg))))
-            (when (or owns-fn owns-sfn)
-              (list d
-                    (and owns-fn (fboundp d) (fdefinition d))
-                    (and owns-sfn (fboundp sd) (fdefinition sd))))))))))
+(defun name-available-p (name recorded-function)
+  "True if an alias may take or drop the function name NAME, because it is
+   unbound or still holds RECORDED-FUNCTION, which an earlier alias put there."
+  (or (not (fboundp name))
+      (and recorded-function (eq (fdefinition name) recorded-function))))
+
+(defun forward-function (alias target)
+  "Forward calls of the function name ALIAS to TARGET. Return the function that
+   ALIAS has afterwards, or NIL if it has none yet."
+  (setf (compiler-macro-function alias) (%forward-compiler-macro alias target))
+  (when (fboundp target)
+    (setf (fdefinition alias) (fdefinition target)))
+  (and (fboundp alias) (fdefinition alias)))
+
+(defun alias-functions (alias target setf-p old-entry)
+  "Forward ALIAS, and (SETF ALIAS) if SETF-P is true, to TARGET where no other
+   function is in the way. OLD-ENTRY is the list recorded for ALIAS by the
+   previous definition, or NIL. Return the list (alias function setf-function)
+   to record, or NIL if nothing was installed."
+  (let* ((setter `(setf ,alias))
+         (functionp (name-available-p alias (second old-entry)))
+         (setterp (and setf-p (name-available-p setter (third old-entry)))))
+    (when (or functionp setterp)
+      (list alias
+            (and functionp (forward-function alias target))
+            (and setterp (forward-function setter `(setf ,target)))))))
+
+(defun alias-generated (package dialect-name generated-name
+                        &optional (setf-p t) old-entries)
+  "Make DIALECT-NAME in PACKAGE an alias of the function that GENERATED-NAME
+   names there, including its SETF function if SETF-P is true. Nothing happens,
+   and DIALECT-NAME is not interned, unless GENERATED-NAME exists. OLD-ENTRIES
+   are the aliases of the previous definition of the structure. Those are
+   refreshed, and functions the user installed are left alone. Return the list
+   (alias function setf-function) for a new alias, or NIL."
+  ;; Calls are rewritten by compiler macros, and the alias gets the function
+  ;; itself once the generated name is bound.
+  (let ((generated (find-symbol generated-name package)))
+    (when generated
+      (let ((alias (intern dialect-name package)))
+        (unless (eq alias generated)
+          (alias-functions alias generated setf-p
+                           (assoc alias old-entries :test #'eq)))))))
 
 (defun struct-all-slot-names (struct-name fallback-slots)
   "Return a list of all slot name symbols (inherited and direct) for STRUCT-NAME,
