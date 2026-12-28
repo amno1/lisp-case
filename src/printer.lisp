@@ -80,19 +80,13 @@
              finally (return has-digit))))
 
 (defun plain-dialect-token-p (name)
-  "True if NAME can be printed without vertical-bar escapes (ignoring case)."
+  "True if the characters of the symbol name NAME allow it to be written without
+   vertical bars. The case of its letters is not checked."
   (declare (type string name))
-  (let ((len (length name))
-        (all-dots t))
-    (and (plusp len)
-         (dotimes (i len t)
-           (let ((c (char name i)))
-             (unless (graphic-identifier-char-p c)
-               (return nil))
-             (unless (char= c #\.)
-               (setf all-dots nil))))
-         (not all-dots)
-         (not (potential-number-p name)))))
+  (and (plusp (length name))
+       (every #'graphic-identifier-char-p name)
+       (notevery (lambda (char) (char= char #\.)) name)
+       (not (potential-number-p name))))
 
 (defun output-package-prefix-name (prefix stream)
   "Output PREFIX string, preserving exact case, escaping if needed.
