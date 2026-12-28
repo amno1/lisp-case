@@ -23,19 +23,7 @@ jobs:
       - name: Setup Common Lisp environment
         uses: 40ants/setup-lisp@v4
 
-      - name: Expose SBCL binary and Quicklisp init for make test
-        shell: bash
-        run: |
-          SBCL_BIN="$(ros -L sbcl-bin/${{ matrix.sbcl }} run -- --non-interactive --eval '(write-string (namestring sb-ext:*runtime-pathname*))' --quit)"
-          dirname "$SBCL_BIN" >> "$GITHUB_PATH"
-          cat << 'EOF' >> "$HOME/.sbclrc"
-          #-quicklisp
-          (let ((ql-init (merge-pathnames ".roswell/lisp/quicklisp/setup.lisp"
-                                          (user-homedir-pathname))))
-            (when (probe-file ql-init)
-              (load ql-init)))
-          EOF
-
       - name: Run lisp-case test suite
-        shell: bash
-        run: make test LISP=sbcl
+        # Roswell's Quicklisp only loads in an SBCL that ros started.  ros
+        # takes no --noinform after "--", so SBCL_OPTS is set here too.
+        run: make test LISP="ros -L sbcl-bin/${{ matrix.sbcl }} run --" SBCL_OPTS=--non-interactive
