@@ -1,6 +1,6 @@
 # lisp-case -- Todo List
 
-State: all pre-release blockers and pre-Quicklisp items are closed. What remains is final verification, the release act, and post-release work.
+State: all pre-release blockers are closed. What remains is final verification, the release act, and post-release work.
 
 ## Final verification (before tagging)
 
@@ -15,14 +15,12 @@ State: all pre-release blockers and pre-Quicklisp items are closed. What remains
 - [x] **Tag `0.3.1` / `v0.3.1`** -- annotated tags pointing to the 0.3.1 release commit.
 - [x] Applied P0/P1/P2 fixes; tests A-V pass.
 - [ ] **Push tags** -- `git push origin 0.3.1 v0.3.1`.
-- [ ] **Create GitHub release** -- title `0.3.1`, body written from `git log v0.3.0..v0.3.1`, attach nothing (Quicklisp resolves from the tag).
-- [ ] **Submit to Quicklisp** -- open a PR or issue on `quicklisp/quicklisp-projects` adding `lisp-case` with the repo URL, tag `0.3.1`, and notes: SBCL-only, Eclector floor `0.13.0`, LLGPL license.
+- [ ] **Create GitHub release** -- title `0.3.1`, body written from `git log v0.3.0..v0.3.1`, attach nothing.
 
 ## Post-release (ordered by value)
 
 - [ ] **CCL port** -- `ccl::write-pname` / `ccl::write-symbol`, `ccl:package-local-nicknames`, `sb-thread` replacement in `with-table-update`, `:if-feature :ccl` dispatch in `lisp-case.asd` (sketched in "Porting notes"). Also audit `sb-kernel:find-defstruct-description` fallback and deleted-package detection (`ccl:package-name` on deleted packages) across `defstruct*`, `prune-dead-package-modes`, and `printer.lisp`.
 - [ ] **Evaluate `install-simple-mode` placement** -- decide whether the CL3 `:invert` trick stays in `lisp-case` or moves to `lisp-case/extras` / a standalone utility.
-- [ ] **Optional ELS tool-paper writeup** -- lexically scoped case policy, escape-preserving resolution (`interpret-token` + `escape-ranges`), printer hook, CLHS macro-synthesis audit (only `defstruct` synthesizes), portable ANSI FASLs, benchmarks. Sections A-V are already the evidence base.
 
 ## Deferred / won't do
 
