@@ -212,18 +212,18 @@
 
 ;; Seed with standard LOOP macro keywords in dedicated package to avoid COMMON-LISP pollution.
 (with-table-update (table *resolution-table*)
- (dolist (name '("for" "in" "on" "do" "doing" "collect" "collecting" "append" "appending"
-                "nconc" "nconcing" "count" "counting" "sum" "summing" "maximize" "maximizing"
-                "minimize" "minimizing" "into" "when" "unless" "if" "then" "else" "end" "it"
-                "and" "or" "return" "finally" "initially" "while" "until" "always" "never"
-                "thereis" "repeat" "across" "being" "each" "the" "as" "with" "by" "from"
-                "upfrom" "downfrom" "to" "upto" "downto" "below" "above" "named" "of-type"
-                "hash-key" "hash-keys" "hash-value" "hash-values" "of" "using"
-                "symbol" "symbols" "present-symbol" "present-symbols"
-                "external-symbol" "external-symbols"))
-  (let ((sym (or (find-symbol (string-upcase name) :common-lisp)
-                 (intern (string-upcase name) :lisp-case.loop-keywords))))
-    (setf (gethash name table) sym))))
+  (dolist (name '("for" "in" "on" "do" "doing" "collect" "collecting" "append" "appending"
+                  "nconc" "nconcing" "count" "counting" "sum" "summing" "maximize" "maximizing"
+                  "minimize" "minimizing" "into" "when" "unless" "if" "then" "else" "end" "it"
+                  "and" "or" "return" "finally" "initially" "while" "until" "always" "never"
+                  "thereis" "repeat" "across" "being" "each" "the" "as" "with" "by" "from"
+                  "upfrom" "downfrom" "to" "upto" "downto" "below" "above" "named" "of-type"
+                  "hash-key" "hash-keys" "hash-value" "hash-values" "of" "using"
+                  "symbol" "symbols" "present-symbol" "present-symbols"
+                  "external-symbol" "external-symbols"))
+    (let ((sym (or (find-symbol (string-upcase name) :common-lisp)
+                   (intern (string-upcase name) :lisp-case.loop-keywords))))
+      (setf (gethash name table) sym))))
 
 ;;; =============================================================
 ;;; 3. Eclector client and escape capture
@@ -327,14 +327,14 @@
 
 (defun resolve-dialect-symbol (package-indicator symbol-name internp &optional resolved-package)
   "RESOLVED-PACKAGE, if given, is the package PACKAGE-INDICATOR designates."
-  (let* ((explicit-p (not (or (null package-indicator)
-                              (eq package-indicator :current))))
+  (let* ((explicitp (not (or (null package-indicator)
+                             (eq package-indicator :current))))
          (package (or resolved-package
                       (indicator-package package-indicator)
                       (error "No package named ~A" package-indicator))))
     ;; Fast path: an unqualified token that already names a symbol in PACKAGE
     ;; needs neither a case scan nor a table lookup.
-    (when (and (not explicit-p) internp)
+    (when (and (not explicitp) internp)
       (multiple-value-bind (s status) (find-symbol symbol-name package)
         (when status
           (return-from resolve-dialect-symbol s))))
@@ -342,63 +342,65 @@
       (cond
         ;; No uppercase:
         ((not has-upper)
-         (cond
-           ;; Explicit package: standard ANSI colon semantics (single-colon requires :external;
-           ;; double-colon accesses internals or interns as :internal without exporting).
-           (explicit-p
-            (multiple-value-bind (s status) (find-symbol symbol-name package)
-              (cond
-                ((eq status :external) s)
-                (status
+         ;; Explicit package: standard ANSI colon semantics (single-colon requires :external;
+         ;; double-colon accesses internals or interns as :internal without
+         ;; exporting).
+         (if explicitp
+             (multiple-value-bind (s status) (find-symbol symbol-name package)
+               (cond
+                 ((eq status :external) s)
+                 (status
+                  (if internp
+                      s
+                      (error "Symbol ~S is not external in ~A" s package)))
+                 (t
+                  (multiple-value-bind (up-s up-status)
+                      (if has-lower
+                          (find-symbol (string-upcase symbol-name) package)
+                          (values nil nil))
+                    (cond
+                      ((and up-status
+                            (eq (gethash (symbol-package up-s) *package-case-modes* :legacy) :legacy))
+                       (if (or internp (eq up-status :external))
+                           up-s
+                           (error "Symbol ~S is not external in ~A" up-s package)))
+                      (internp
+                       (intern symbol-name package))
+                      (t
+                       (error "Symbol ~A not found in ~A" symbol-name
+                              package)))))))
+             ;; Current package: when INTERNP is true, the fast path above already
+             ;; checked FIND-SYMBOL and missed.
+             (multiple-value-bind (s status)
                  (if internp
-                     s
-                     (error "Symbol ~S is not external in ~A" s package)))
-                (t
-                 (multiple-value-bind (up-s up-status)
-                     (if has-lower
-                         (find-symbol (string-upcase symbol-name) package)
-                         (values nil nil))
-                   (cond
-                     ((and up-status
-                           (eq (gethash (symbol-package up-s) *package-case-modes* :legacy) :legacy))
-                      (if (or internp (eq up-status :external))
-                          up-s
-                          (error "Symbol ~S is not external in ~A" up-s package)))
-                     (internp
-                      (intern symbol-name package))
-                     (t
-                      (error "Symbol ~A not found in ~A" symbol-name package))))))))
-           ;; Current package: when INTERNP is true, the fast path above already
-           ;; checked FIND-SYMBOL and missed.
-           (t
-            (multiple-value-bind (s status)
-                (if internp
-                    (values nil nil)
-                    (find-symbol symbol-name package))
-              (if status
-                  s
-                  (multiple-value-bind (reg-sym reg-present-p)
-                      (gethash symbol-name *resolution-table*)
-                    (if reg-present-p
-                        reg-sym
-                        (multiple-value-bind (up-s up-status)
-                            (if has-lower
-                                (find-symbol (string-upcase symbol-name) package)
-                                (values nil nil))
-                          (if (and up-status
-                                   (eq (gethash (symbol-package up-s) *package-case-modes* :legacy) :legacy))
-                              up-s
-                              (if internp
-                                  (intern symbol-name package)
-                                  (error "Symbol ~A not found in ~A" symbol-name package)))))))))))
-        ;; Mixed or uppercase: intern exactly if internp; otherwise require :external.
-        (t (if internp
-               (intern symbol-name package)
-               (multiple-value-bind (s status) (find-symbol symbol-name package)
-                 (cond
-                   ((eq status :external) s)
-                   (status (error "Symbol ~S is not external in ~A" s package))
-                   (t (error "Symbol ~A not found in ~A" symbol-name package))))))))))
+                     (values nil nil)
+                     (find-symbol symbol-name package))
+               (if status
+                   s
+                   (multiple-value-bind (reg-sym reg-present-p)
+                       (gethash symbol-name *resolution-table*)
+                     (if reg-present-p
+                         reg-sym
+                         (multiple-value-bind (up-s up-status)
+                             (if has-lower
+                                 (find-symbol (string-upcase symbol-name) package)
+                                 (values nil nil))
+                           (if (and up-status
+                                    (eq (gethash (symbol-package up-s) *package-case-modes* :legacy) :legacy))
+                               up-s
+                               (if internp
+                                   (intern symbol-name package)
+                                   (error "Symbol ~A not found in ~A" symbol-name package))))))))))
+        ;; Mixed or uppercase: intern exactly if internp; otherwise require
+        ;; :external.
+        (internp
+         (intern symbol-name package))
+        (t
+         (multiple-value-bind (s status) (find-symbol symbol-name package)
+           (cond
+             ((eq status :external) s)
+             (status (error "Symbol ~S is not external in ~A" s package))
+             (t (error "Symbol ~A not found in ~A" symbol-name package)))))))))
 
 ;;; =============================================================
 ;;; 6. INTERPRET-SYMBOL: the resolver method
@@ -505,7 +507,7 @@
 ;;; =============================================================
 
 (defun read-from-string* (string &key (package *package*) (start 0) end (allow-trailing t)
-                                      (eof-error-p nil) (eof-value nil))
+                                   (eof-error-p nil) (eof-value nil))
   "Read a form from STRING using Eclector with dialect semantics.
    If ALLOW-TRAILING is NIL, signals an error if non-whitespace content
    remains after the first form.
@@ -516,17 +518,17 @@
    whitespace preservation should invoke ECLECTOR.READER:READ-FROM-STRING directly.
    Returns (values form position)."
   (with-dialect-reader
-    (let ((*package* (require-package package)))
-      (let (pos)
-        (let ((form (with-input-from-string (s string :start start :end end :index pos)
-                      (let ((res (eclector.reader:read s eof-error-p eof-value)))
-                        (unless allow-trailing
-                          (let ((eof (list :eof)))
-                            (let ((extra (eclector.reader:read s nil eof)))
-                              (unless (eq extra eof)
-                                (error "Trailing content after form in read-from-string*: ~S" extra)))))
-                        res))))
-          (values form pos))))))
+      (let ((*package* (require-package package)))
+        (let (pos)
+          (let ((form (with-input-from-string (s string :start start :end end :index pos)
+                        (let ((res (eclector.reader:read s eof-error-p eof-value)))
+                          (unless allow-trailing
+                            (let ((eof (list :eof)))
+                              (let ((extra (eclector.reader:read s nil eof)))
+                                (unless (eq extra eof)
+                                  (error "Trailing content after form in read-from-string*: ~S" extra)))))
+                          res))))
+            (values form pos))))))
 
 (defun eval* (form-or-string &key (package *package*))
   (let ((*package* (require-package package)))
@@ -675,7 +677,7 @@
                 (let ((*load-pathname* path)
                       (*load-truename* (truename s)))
                   (loop for form = (with-dialect-reader
-                                     (eclector.reader:read s nil eof))
+                                       (eclector.reader:read s nil eof))
                         until (eq form eof)
                         do (eval-toplevel form)))
                 t)))))))
@@ -1084,40 +1086,40 @@
                    (package-case-mode *package*))
            (force-output out)
            (loop
-             (format out "~&~A[~(~A~)]> "
-                     (package-name *package*)
-                     (package-case-mode *package*))
-             (force-output out)
-             (multiple-value-bind (form read-ok)
-                 (handler-case
-                     (values (with-dialect-reader
-                               (eclector.reader:read in nil eof))
-                             t)
-                   (error (e)
-                     (format out "~&Reader error: ~A~%" e)
-                     (force-output out)
-                     (when (listen in)
-                       (clear-input in))
-                     (values nil nil)))
-               (when read-ok
-                 (when (eq form eof)
-                   (terpri out)
-                   (force-output out)
-                   (return nil))
-                 (handler-case
-                     (let* ((to-eval (if (and (consp form) (eq (first form) 'cl:in-package))
-                                         (values (normalize-in-package-form form))
-                                         form))
-                            (results (multiple-value-list (eval to-eval))))
-                       (let ((*print-length* nil)
-                             (*print-level* nil))
-                         (dolist (val results)
-                           (prin1 val out)
-                           (terpri out)))
-                       (force-output out))
-                   (error (e)
-                     (format out "~&Evaluation error: ~A~%" e)
-                     (force-output out)))))))
+            (format out "~&~A[~(~A~)]> "
+                    (package-name *package*)
+                    (package-case-mode *package*))
+            (force-output out)
+            (multiple-value-bind (form read-ok)
+                (handler-case
+                    (values (with-dialect-reader
+                                (eclector.reader:read in nil eof))
+                            t)
+                  (error (e)
+                    (format out "~&Reader error: ~A~%" e)
+                    (force-output out)
+                    (when (listen in)
+                      (clear-input in))
+                    (values nil nil)))
+              (when read-ok
+                (when (eq form eof)
+                  (terpri out)
+                  (force-output out)
+                  (return nil))
+                (handler-case
+                    (let* ((to-eval (if (and (consp form) (eq (first form) 'cl:in-package))
+                                        (values (normalize-in-package-form form))
+                                        form))
+                           (results (multiple-value-list (eval to-eval))))
+                      (let ((*print-length* nil)
+                            (*print-level* nil))
+                        (dolist (val results)
+                          (prin1 val out)
+                          (terpri out)))
+                      (force-output out))
+                  (error (e)
+                    (format out "~&Evaluation error: ~A~%" e)
+                    (force-output out)))))))
       (when (and install-printer (not was-patched))
         (uninstall-printer-patch)))))
 
@@ -1149,7 +1151,7 @@
   (if *repl-read-function*
       (funcall *repl-read-function* in)
       (with-dialect-reader
-        (eclector.reader:read in t nil))))
+          (eclector.reader:read in t nil))))
 
 (defun install-repl-patch ()
   "Optional, unofficial SBCL-only hook that configures SB-INT:*REPL-READ-FORM-FUN*
@@ -1172,21 +1174,21 @@
                       (dispatch-sym (find-symbol "DISPATCH-COMMAND-LINE" aclrepl-pkg))
                       (process-sym (find-symbol "PROCESS-CMD" aclrepl-pkg)))
                   (loop
-                    (let ((next-char (and peek-sym (funcall peek-sym in))))
-                      (cond
-                        ((and cmd-char-sym (boundp cmd-char-sym) (eql next-char (symbol-value cmd-char-sym)))
-                         (let ((user-cmd (funcall dispatch-sym in)))
-                           (funcall process-sym user-cmd)
-                           (when (boundp 'sb-int:*repl-prompt-fun*)
-                             (funcall sb-int:*repl-prompt-fun* out)
-                             (force-output out))))
-                        ((eql next-char #\newline)
-                         (read-char in)
-                         (when (boundp 'sb-int:*repl-prompt-fun*)
-                           (funcall sb-int:*repl-prompt-fun* out)
-                           (force-output out)))
-                        (t
-                         (return (repl-read in)))))))
+                   (let ((next-char (and peek-sym (funcall peek-sym in))))
+                     (cond
+                       ((and cmd-char-sym (boundp cmd-char-sym) (eql next-char (symbol-value cmd-char-sym)))
+                        (let ((user-cmd (funcall dispatch-sym in)))
+                          (funcall process-sym user-cmd)
+                          (when (boundp 'sb-int:*repl-prompt-fun*)
+                            (funcall sb-int:*repl-prompt-fun* out)
+                            (force-output out))))
+                       ((eql next-char #\newline)
+                        (read-char in)
+                        (when (boundp 'sb-int:*repl-prompt-fun*)
+                          (funcall sb-int:*repl-prompt-fun* out)
+                          (force-output out)))
+                       (t
+                        (return (repl-read in)))))))
                 (repl-read in)))))
   t)
 
