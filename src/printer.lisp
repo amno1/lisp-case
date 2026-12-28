@@ -231,28 +231,34 @@
            symbol))
   t)
 
+(declaim (inline call-original-output-symbol))
+(defun call-original-output-symbol (symbol package stream)
+  "Write SYMBOL to STREAM with SBCL's own printer. The arguments are those of
+   SB-IMPL::OUTPUT-SYMBOL."
+  (unless *original-output-symbol*
+    (error "Original SBCL printer function is unavailable on ~A ~A"
+           (lisp-implementation-type)
+           (lisp-implementation-version)))
+  (funcall *original-output-symbol* symbol package stream))
+
+(declaim (inline legacy-printing-p))
+(defun legacy-printing-p (package)
+  "True if neither *PACKAGE* nor PACKAGE is a :DIALECT package. PACKAGE is the
+   package of the symbol to print, or NIL."
+  (let ((current *package*))
+    (and (eq (case-mode current) :legacy)
+         (or (eq package current)
+             (eq (case-mode package) :legacy)))))
+
 (defun lisp-case-output-symbol (symbol package stream)
-  "Intercept SBCL's core symbol printer to apply lisp-case semantics."
-  (flet ((original ()
-           (unless *original-output-symbol*
-             (error "Original SBCL printer function is unavailable on ~A ~A"
-                    (lisp-implementation-type)
-                    (lisp-implementation-version)))
-           (funcall *original-output-symbol* symbol package stream)))
-    (declare (inline original))
-    (if *bypass-printer-patch*
-        (original)
-        (let* ((sym-pkg (or package (symbol-package symbol)))
-               (current-pkg *package*)
-               (current-mode (gethash current-pkg *package-case-modes* :legacy))
-               (sym-mode (cond ((null sym-pkg) :legacy)
-                               ((eq sym-pkg current-pkg) current-mode)
-                               (t (gethash sym-pkg *package-case-modes* :legacy)))))
-          (if (and (eq current-mode :legacy) (eq sym-mode :legacy))
-              ;; Fast path: standard SBCL printer
-              (original)
-              ;; Dialect path: either *package* is :dialect or symbol belongs to a :dialect package
-              (print-dialect-symbol-full symbol sym-pkg stream))))))
+  "Replacement for SB-IMPL::OUTPUT-SYMBOL. Write SYMBOL to STREAM as lisp-case
+   prints it. PACKAGE is the package of SYMBOL, or NIL to use its home package."
+  (if *bypass-printer-patch*
+      (call-original-output-symbol symbol package stream)
+      (let ((sym-pkg (or package (symbol-package symbol))))
+        (if (legacy-printing-p sym-pkg)
+            (call-original-output-symbol symbol package stream)
+            (print-dialect-symbol-full symbol sym-pkg stream)))))
 
 (defun install-printer-patch ()
   "Hijack sb-impl::output-symbol with lisp-case printer semantics."
