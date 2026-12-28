@@ -709,41 +709,49 @@
                (apply #'cl:compile-file tmp :output-file output-file rest-args)))
         (uiop:delete-file-if-exists tmp)))))
 
+(defun fasl-pathname-p (path)
+  "True if the pathname PATH has the type of a compiled file."
+  (let ((type (pathname-type (compile-file-pathname "dummy.lisp"))))
+    (and (pathname-type path)
+         (string-equal (pathname-type path) type))))
+
+(defun load-toplevel-form (form)
+  "Evaluate FORM, a top-level form of a dialect source file, as LOAD would."
+  (case (and (consp form) (first form))
+    ((cl:eval-when)
+     (when (or (member :execute (second form))
+               (member 'eval (second form)))
+       (dolist (body-form (cddr form))
+         (load-toplevel-form body-form))))
+    (t (eval (form-to-evaluate form)))))
+
+(defun load-source-file (path if-does-not-exist)
+  "Read and evaluate the forms of the dialect source file PATH one at a time.
+   IF-DOES-NOT-EXIST is as for OPEN. Return T, or NIL if there is no file."
+  (with-open-file (stream path :direction :input
+                               :if-does-not-exist if-does-not-exist)
+    (when stream
+      (let ((*package* *package*)
+            (*readtable* *readtable*)
+            (*load-pathname* path)
+            (*load-truename* (truename stream)))
+        (loop with eof = (list :eof)
+              for form = (with-dialect-reader
+                           (eclector.reader:read stream nil eof))
+              until (eq form eof)
+              do (load-toplevel-form form)))
+      t)))
+
 (defun load* (pathname &rest args)
-  "Load a FASL normally, or read and evaluate a dialect source file one form at
-   a time. Like ANSI CL:LOAD, binds *package*, *readtable*, *load-pathname* and
-   *load-truename* dynamically so package changes inside the file do not leak
-   into the caller's environment. Honors :IF-DOES-NOT-EXIST on source files."
-  (let* ((path (pathname pathname))
-         (fasl-type (pathname-type (compile-file-pathname "dummy.lisp")))
-         (faslp (and (pathname-type path)
-                     (string-equal (pathname-type path) fasl-type))))
-    (if faslp
+  "Load the file PATHNAME. A compiled file is given to CL:LOAD with ARGS. A
+   dialect source file is read and evaluated one form at a time, without its
+   package changes leaking to the caller. Of ARGS only :IF-DOES-NOT-EXIST
+   applies to a source file."
+  (let ((path (pathname pathname)))
+    (if (fasl-pathname-p path)
         (apply #'cl:load path args)
-        (let ((if-does-not-exist (if (getf args :if-does-not-exist t) :error nil))
-              (*package* *package*)
-              (*readtable* *readtable*)
-              (eof (list :eof)))
-          (labels ((eval-toplevel (form)
-                     (cond
-                       ((and (consp form) (eq (first form) 'cl:in-package))
-                        (eval (values (normalize-in-package-form form))))
-                       ((and (consp form) (eq (first form) 'cl:eval-when))
-                        (when (or (member :execute (second form))
-                                  (member 'eval (second form)))
-                          (dolist (body-form (cddr form))
-                            (eval-toplevel body-form))))
-                       (t (eval form)))))
-            (with-open-file (s path :direction :input
-                                    :if-does-not-exist if-does-not-exist)
-              (when s
-                (let ((*load-pathname* path)
-                      (*load-truename* (truename s)))
-                  (loop for form = (with-dialect-reader
-                                       (eclector.reader:read s nil eof))
-                        until (eq form eof)
-                        do (eval-toplevel form)))
-                t)))))))
+        (load-source-file
+         path (if (getf args :if-does-not-exist t) :error nil)))))
 
 ;;; =============================================================
 ;;; 9. Macro synthesis: DEFSTRUCT*
