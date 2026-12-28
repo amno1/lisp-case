@@ -53,9 +53,11 @@
 
 (declaim (inline graphic-identifier-char-p))
 (defun graphic-identifier-char-p (char)
+  "True if CHAR can be part of a symbol name written without vertical bars."
   (let ((code (char-code char)))
     (if (< code 128)
-        (= 1 (sbit (the (simple-bit-vector 128) *ascii-identifier-char-table*) code))
+        (= 1 (sbit (the (simple-bit-vector 128) *ascii-identifier-char-table*)
+                   code))
         (graphic-char-p char))))
 
 (defun potential-number-p (name &optional (base *read-base*))
