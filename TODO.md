@@ -1,6 +1,6 @@
 # lisp-case -- Todo List
 
-State: all pre-release blockers are closed. What remains is final verification, the release act, and post-release work.
+This used to be a todo-list, but I have since moved over to a different solution for this problem, so I don't plan to work on this. I am still open to dialogue if someone think this is useful, but I doubt the subtle problems it causes are worth it. Perhaps if we upgraded it to full Clisp idea? IDK. Currently I don't have plans to work on this, but I have left todo list as a list of ideas if anyone ever looks at this.
 
 ## Final verification (before tagging)
 
