@@ -414,59 +414,100 @@
         (declare (ignore has-upper))
         (if has-lower (string-upcase symbol-name) symbol-name))))
 
+(declaim (inline case-mode))
+(defun case-mode (package)
+  "Return the case mode of PACKAGE. It is :LEGACY if no mode was set, and also
+   if PACKAGE is NIL."
+  (gethash package *package-case-modes* :legacy))
+
+(declaim (inline name-escape-ranges))
+(defun name-escape-ranges (package-indicator symbol-name)
+  "Return the escaped ranges of SYMBOL-NAME, or NIL if it has none.
+   PACKAGE-INDICATOR is the package part of the token."
+  ;; Most tokens have no escapes, so this is tested before doing any work.
+  (and *current-escape-ranges*
+       (symbol-escape-ranges package-indicator symbol-name)))
+
+(declaim (inline dialect-keyword))
+(defun dialect-keyword (name)
+  "Return the keyword for NAME, an unescaped name read in a dialect package."
+  ;; A lowercase name such as test also matches an existing :TEST, so keyword
+  ;; arguments of standard and legacy code keep working.
+  (multiple-value-bind (has-upper has-lower) (scan-symbol-case name)
+    (or (and (not has-upper)
+             (or (find-symbol name *keyword-package*)
+                 (and has-lower
+                      (find-symbol (string-upcase name) *keyword-package*))))
+        (intern name *keyword-package*))))
+
+(declaim (inline read-keyword))
+(defun read-keyword (name ranges)
+  "Return the keyword for NAME. RANGES are the escaped parts of NAME."
+  ;; The case mode of the current package decides how a keyword is read.
+  (cond ((not (eq (case-mode *package*) :dialect))
+         (intern (upcase-unescaped name ranges) *keyword-package*))
+        (ranges
+         (intern name *keyword-package*))
+        (t
+         (dialect-keyword name))))
+
+(declaim (inline bootstrap-symbol))
+(defun bootstrap-symbol (package-indicator symbol-name ranges)
+  "Look up DEFPACKAGE* or IN-PACKAGE*, written unqualified and unescaped.
+   PACKAGE-INDICATOR, SYMBOL-NAME and RANGES describe the token. Return the
+   symbol and true, or NIL and NIL for any other token."
+  ;; These two have to work in a legacy package such as CL-USER. Both names
+  ;; contain a star, so looking for it first keeps other tokens cheap.
+  (if (and (null ranges)
+           (eq package-indicator :current)
+           (find #\* symbol-name)
+           (member symbol-name '("defpackage*" "in-package*")
+                   :test #'string-equal))
+      (gethash (string-downcase symbol-name) *resolution-table*)
+      (values nil nil)))
+
+(declaim (inline canonical-indicator))
+(defun canonical-indicator (package package-indicator)
+  "Return the package to hand to Eclector for a token. That is the real name of
+   PACKAGE if the token has a package prefix, else PACKAGE-INDICATOR."
+  (if (and package (not (eq package-indicator :current)))
+      (package-name package)
+      package-indicator))
+
 (defmethod eclector.reader:interpret-symbol
     ((client dialect-client) input-stream package-indicator symbol-name internp)
-  (cond
-    ;; Uninterned symbols (#:foo): the #: reader macro installed by
-    ;; MAKE-DIALECT-READTABLE already applied Eclector's escape-aware case
-    ;; conversion for :legacy packages, so the name is taken as is.
-    ((null package-indicator)
-     (make-symbol symbol-name))
-    (t
-     (let ((sym-ranges (when *current-escape-ranges*
-                         (symbol-escape-ranges package-indicator symbol-name))))
-       (if (eq package-indicator :keyword)
-           ;; Keywords: legacy packages upcase unescaped characters; dialect
-           ;; packages take escaped tokens verbatim, else check exact match
-           ;; first, then legacy uppercase fallback, then intern exact.
-           (if (eq (gethash *package* *package-case-modes* :legacy) :dialect)
-               (if sym-ranges
-                   (intern symbol-name *keyword-package*)
-                   (multiple-value-bind (has-upper has-lower) (scan-symbol-case symbol-name)
-                     (if (not has-upper)
-                         (or (find-symbol symbol-name *keyword-package*)
-                             (and has-lower
-                                  (find-symbol (string-upcase symbol-name) *keyword-package*))
-                             (intern symbol-name *keyword-package*))
-                         (intern symbol-name *keyword-package*))))
-               (intern (upcase-unescaped symbol-name sym-ranges) *keyword-package*))
-           (let* ((pkg (indicator-package package-indicator))
-                  (mode (if pkg (gethash pkg *package-case-modes* :legacy) :legacy))
-                  (effective-indicator (if (and pkg (not (eq package-indicator :current)))
-                                           (package-name pkg)
-                                           package-indicator)))
-             (cond
-               ;; Legacy packages: stock upcasing of unescaped characters.
-               ((eq mode :legacy)
-                (if (and (null sym-ranges)
-                         (eq package-indicator :current)
-                         ;; both bootstrap names contain a star: cheap pre-check
-                         (find #\* symbol-name)
-                         (member symbol-name '("defpackage*" "in-package*") :test #'string-equal))
-                    (multiple-value-bind (sym present-p)
-                        (gethash (string-downcase symbol-name) *resolution-table*)
-                      (if present-p
-                          sym
-                          (call-next-method client input-stream :current
-                                            (string-upcase symbol-name)
-                                            internp)))
-                    (call-next-method client input-stream effective-indicator
-                                      (upcase-unescaped symbol-name sym-ranges)
-                                      internp)))
-               ;; Dialect packages: escaped symbol names are verbatim; others run the resolver.
-               (sym-ranges
-                (call-next-method client input-stream effective-indicator symbol-name internp))
-               (t (resolve-dialect-symbol package-indicator symbol-name internp pkg)))))))))
+  "Return the symbol that a token stands for. PACKAGE-INDICATOR is its package
+   part, SYMBOL-NAME its name part, and INTERNP allows interning."
+  (flet ((eclector-symbol (indicator name)
+           ;; Eclector's own method finds or interns NAME exactly as given.
+           (call-next-method client input-stream indicator name internp)))
+    (cond
+      ;; An uninterned symbol such as #:foo. The #: reader macro set up by
+      ;; MAKE-DIALECT-READTABLE has already converted its case.
+      ((null package-indicator)
+       (make-symbol symbol-name))
+      ((eq package-indicator :keyword)
+       (read-keyword symbol-name
+                     (name-escape-ranges package-indicator symbol-name)))
+      (t
+       (let* ((ranges (name-escape-ranges package-indicator symbol-name))
+              (package (indicator-package package-indicator))
+              (target (canonical-indicator package package-indicator)))
+         (cond
+           ;; Legacy package: upcase what was not escaped, as CL does.
+           ((eq (case-mode package) :legacy)
+            (multiple-value-bind (symbol presentp)
+                (bootstrap-symbol package-indicator symbol-name ranges)
+              (if presentp
+                  symbol
+                  (eclector-symbol target
+                                   (upcase-unescaped symbol-name ranges)))))
+           ;; Dialect package: an escaped name is taken as it is written.
+           (ranges
+            (eclector-symbol target symbol-name))
+           (t
+            (resolve-dialect-symbol
+             package-indicator symbol-name internp package))))))))
 
 ;;; =============================================================
 ;;; 7. Readtable and reader macro
