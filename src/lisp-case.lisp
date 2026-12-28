@@ -559,17 +559,22 @@
    whitespace preservation should invoke ECLECTOR.READER:READ-FROM-STRING directly.
    Returns (values form position)."
   (with-dialect-reader
-      (let ((*package* (require-package package)))
-        (let (pos)
-          (let ((form (with-input-from-string (s string :start start :end end :index pos)
-                        (let ((res (eclector.reader:read s eof-error-p eof-value)))
-                          (unless allow-trailing
-                            (let ((eof (list :eof)))
-                              (let ((extra (eclector.reader:read s nil eof)))
-                                (unless (eq extra eof)
-                                  (error "Trailing content after form in read-from-string*: ~S" extra)))))
-                          res))))
-            (values form pos))))))
+    (let ((*package* (require-package package))
+          (pos nil))
+      (values
+       ;; WITH-INPUT-FROM-STRING sets POS when it exits, and the arguments of
+       ;; VALUES are evaluated left to right, so POS is set when it is read.
+       (with-input-from-string
+           (s string :start start :end end :index pos)
+         (let ((res (eclector.reader:read s eof-error-p eof-value)))
+           (unless allow-trailing
+             (let* ((eof (list :eof))
+                    (extra (eclector.reader:read s nil eof)))
+               (unless (eq extra eof)
+                 (error "Trailing content after form in read-from-string*: ~S"
+                        extra))))
+           res))
+       pos))))
 
 (defun eval* (form-or-string &key (package *package*))
   (let ((*package* (require-package package)))
