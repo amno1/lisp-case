@@ -29,16 +29,22 @@
       (when (eq (symbol-package s) pkg)
         (incf count)))))
 
+(defun fresh-sbcl-command (&rest arguments)
+  "Return the command that starts the running SBCL again without init files,
+followed by ARGUMENTS."
+  ;; A plain "sbcl" may be missing from PATH, or be another version that cannot
+  ;; load the FASLs compiled here.
+  (list* (uiop:native-namestring sb-ext:*runtime-pathname*)
+         "--core" (uiop:native-namestring sb-ext:*core-pathname*)
+         "--noinform" "--no-sysinit" "--no-userinit" "--non-interactive"
+         arguments))
+
 (defun run-in-fresh-sbcl (fasl form)
   "Load FASL into a new SBCL without init files, evaluate the string FORM there,
 and return what it printed."
-  (uiop:run-program (list (uiop:native-namestring sb-ext:*runtime-pathname*)
-                          "--core"
-                          (uiop:native-namestring sb-ext:*core-pathname*)
-                          "--noinform" "--no-sysinit" "--no-userinit"
-                          "--non-interactive"
-                          "--load" (uiop:native-namestring fasl)
-                          "--eval" form)
+  (uiop:run-program (fresh-sbcl-command
+                     "--load" (uiop:native-namestring fasl)
+                     "--eval" form)
                     :output :string
                     :error-output :output))
 
@@ -474,10 +480,10 @@ and return what it printed."
           (assert (eq (fourth result) 'my-app::|FOO|))
           (assert (not (eq (second result) (third result)))))
         ;; 2. Cross-process test: verify FASL loads in a fresh pristine SBCL without lisp-case
-        (let ((cmd (list "sbcl" "--non-interactive" "--no-userinit"
-                         "--eval" "(defpackage :my-app (:use :cl))"
-                         "--eval" (format nil "(load ~S)" (namestring fasl))
-                         "--eval" "(let ((res (funcall (find-symbol \"port-fn\" :my-app) :test))) (assert (= (length res) 4)) (assert (string= (symbol-name (second res)) \"foo\")) (assert (string= (symbol-name (third res)) \"Foo\")) (assert (string= (symbol-name (fourth res)) \"FOO\")))")))
+        (let ((cmd (fresh-sbcl-command
+                    "--eval" "(defpackage :my-app (:use :cl))"
+                    "--eval" (format nil "(load ~S)" (namestring fasl))
+                    "--eval" "(let ((res (funcall (find-symbol \"port-fn\" :my-app) :test))) (assert (= (length res) 4)) (assert (string= (symbol-name (second res)) \"foo\")) (assert (string= (symbol-name (third res)) \"Foo\")) (assert (string= (symbol-name (fourth res)) \"FOO\")))")))
           (multiple-value-bind (out err exit-code)
               (uiop:run-program cmd :output :string :error-output :string :ignore-error-status t)
             (assert (zerop exit-code) () "Fresh SBCL process failed to load portable FASL: ~A~%Output: ~A" err out)))
@@ -1320,7 +1326,7 @@ and return what it printed."
                         (ql-setup (and ql-home-sym (boundp ql-home-sym)
                                        (merge-pathnames "setup.lisp" (symbol-value ql-home-sym))))
                         (sys-dir (asdf:system-source-directory :lisp-case))
-                        (cmd (append (list "sbcl" "--non-interactive" "--no-userinit")
+                        (cmd (append (fresh-sbcl-command)
                                      (when (and ql-setup (probe-file ql-setup))
                                        (list "--load" (namestring ql-setup)))
                                      (list "--eval" "(require :asdf)"
