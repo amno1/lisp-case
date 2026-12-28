@@ -128,14 +128,12 @@
 
 (defun prune-dead-package-modes (table)
   "Remove entries from TABLE whose key is a deleted package."
-  (let (dead-keys)
-    (maphash (lambda (pkg mode)
-               (declare (ignore mode))
-               (when (and (packagep pkg) (null (package-name pkg)))
-                 (push pkg dead-keys)))
-             table)
-    (dolist (k dead-keys)
-      (remhash k table))))
+  (maphash (lambda (pkg mode)
+             (declare (ignore mode))
+             (when (and (packagep pkg) (null (package-name pkg)))
+               ;; The standard allows removing the current entry.
+               (remhash pkg table)))
+           table))
 
 (defun (setf package-case-mode) (mode package)
   (check-type mode (member :legacy :dialect))
@@ -973,16 +971,14 @@
    Note: Relies on SBCL's behavior where (PACKAGE-NAME package) returns NIL
    for deleted packages. Implementations porting this function should check
    their respective deleted-package predicate or naming behavior."
-  (let (dead-keys)
-    (maphash (lambda (k v)
-               (declare (ignore v))
-               (when (and (consp k)
-                          (packagep (car k))
-                          (null (package-name (car k))))
-                 (push k dead-keys)))
-             table)
-    (dolist (k dead-keys)
-      (remhash k table))))
+  (maphash (lambda (k v)
+             (declare (ignore v))
+             (when (and (consp k)
+                        (packagep (car k))
+                        (null (package-name (car k))))
+               ;; The standard allows removing the current entry.
+               (remhash k table)))
+           table))
 
 (defun %remove-stale-struct-alias (struct-name package entry)
   "Warn and remove stale alias ENTRY if its symbol still holds the recorded function."
