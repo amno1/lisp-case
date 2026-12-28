@@ -958,10 +958,9 @@
                        (has-initform (and (consp slot) (cdr slot)))
                        (default-entry
                          (initarg-entry slot-name default-initargs)))
-                  (cond
-                    ((or has-initform (null default-entry)) slot)
-                    ((consp slot) (list (first slot) (second default-entry)))
-                    (t (list slot (second default-entry))))))
+                  (if (or has-initform (null default-entry))
+                      slot
+                      (list slot-name (second default-entry)))))
               slots)))
 
 (defvar *struct-aliases* (make-hash-table :test 'equal)
