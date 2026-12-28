@@ -190,7 +190,7 @@ Because `defstruct` is the only standard macro that synthesizes new symbols via 
 
 ## Status
 
-This is version 0.3.1; see the [CHANGELOG](CHANGELOG.md). My own projects have since moved to a different approach (a modified SBCL), so `lisp-case` is not actively developed. See [TODO.md](TODO.md) for open items.
+This is version 0.3.1. My own projects have since moved to a different approach (a modified SBCL), so `lisp-case` is not actively developed. See [TODO.md](TODO.md) for open items.
 
 * [x] Per-package case modes
 * [x] Eclector-based reader with escape preservation
