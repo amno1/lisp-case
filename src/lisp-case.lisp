@@ -834,33 +834,46 @@
         (mapcar (lambda (s) (if (consp s) (first s) s))
                 (if (stringp (first fallback-slots)) (rest fallback-slots) fallback-slots)))))
 
+(declaim (inline slot-keyword))
+(defun slot-keyword (key slot-keywords)
+  "Return the member of SLOT-KEYWORDS that the argument name KEY means. An exact
+   match wins over one that differs only in case. Return KEY itself if nothing
+   matches."
+  ;; Knowing that this is a list lets SBCL open code both calls to FIND,
+  ;; which makes the constructor wrapper about three times faster.
+  (declare (type list slot-keywords))
+  (or (find key slot-keywords)
+      (find (symbol-name key) slot-keywords
+            :key #'symbol-name
+            :test #'string-equal)
+      key))
+
+(declaim (inline remap-keyword-args))
+(defun remap-keyword-args (args slot-keywords)
+  "Return a copy of the keyword argument list ARGS in which each name is
+   replaced by the member of SLOT-KEYWORDS that it means."
+  (loop for (key value) on args by #'cddr
+        collect (if (symbolp key) (slot-keyword key slot-keywords) key)
+        collect value))
+
+(defun constant-keyword-args-p (args)
+  "True if ARGS has an even length and every argument name in it is a literal
+   keyword."
+  (and (evenp (length args))
+       (loop for key in args by #'cddr
+             always (keywordp key))))
+
 (defun %constructor-compiler-macro (raw-ctor slot-keywords)
   "Return a compiler-macro function that remaps constant keyword arguments
    at compile time to match SLOT-KEYWORDS and rewrites calls to RAW-CTOR."
   (lambda (form env)
     (declare (ignore env))
-    (if (and (consp form) (eq (first form) 'funcall))
+    ;; A FUNCALL form and arguments that are not constant are left to the
+    ;; function, which remaps them when it is called.
+    (if (or (and (consp form) (eq (first form) 'funcall))
+            (not (constant-keyword-args-p (rest form))))
         form
-        (let ((args (rest form)))
-          (if (oddp (length args))
-              form
-              (let ((remapped nil)
-                    (all-const t))
-                (loop for (k v) on args by #'cddr
-                      do (if (keywordp k)
-                             (let ((matched (or (find k slot-keywords)
-                                                (find (symbol-name k) slot-keywords
-                                                      :key #'symbol-name
-                                                      :test #'string-equal)
-                                                k)))
-                               (push matched remapped)
-                               (push v remapped))
-                             (progn
-                               (setf all-const nil)
-                               (return))))
-                (if all-const
-                    (cons raw-ctor (nreverse remapped))
-                    form)))))))
+        (cons raw-ctor (remap-keyword-args (rest form) slot-keywords)))))
 
 (defun raw-constructor-symbol (package struct-name ctor-name)
   "Return a deterministic interned symbol in :LISP-CASE.RAW-CONSTRUCTORS
@@ -873,10 +886,33 @@
                     (symbol-name ctor-name))
             :lisp-case.raw-constructors)))
 
-(defun alias-constructor (package dialect-name generated-name slot-names &optional struct-name)
+(defun constructor-slot-keywords (slots struct-name)
+  "Return the keywords that name the slots of a constructor. SLOTS are slot
+   specifications. With STRUCT-NAME, inherited slots of that structure count
+   too."
+  (loop for slot in (if struct-name
+                        (struct-all-slot-names struct-name slots)
+                        slots)
+        for name = (if (consp slot) (first slot) slot)
+        collect (intern (symbol-name name) :keyword)))
+
+(defun keyword-constructor (function slot-keywords)
+  "Return a function that remaps its keyword arguments to SLOT-KEYWORDS and
+   passes them on to FUNCTION."
+  (lambda (&rest args)
+    (cond
+      ;; A call without arguments has nothing to remap.
+      ((null args) (funcall function))
+      ;; FUNCTION reports an odd number of arguments itself.
+      ((oddp (length args)) (apply function args))
+      (t (apply function (remap-keyword-args args slot-keywords))))))
+
+(defun alias-constructor (package dialect-name generated-name slot-names
+                          &optional struct-name)
   "Create DIALECT-NAME constructor alias to GENERATED-NAME, remapping keyword
-   arguments to match slot keywords case-insensitively. Installs a compiler macro
-   when GENERATED-NAME exists so constant keyword calls bypass &rest remapping.
+   arguments to match slot keywords case-insensitively. Installs a compiler
+   macro when GENERATED-NAME exists so constant keyword calls bypass &rest
+   remapping.
    Does not intern DIALECT-NAME unless GENERATED-NAME exists.
    Note: Captures GENERATED-NAME's fdefinition at alias time; re-evaluating
    DEFSTRUCT* re-links the wrapper, whereas manually redefining the raw
@@ -885,34 +921,16 @@
                generated-name
                (find-symbol generated-name package))))
     (when g
-      (let* ((d (if (symbolp dialect-name)
-                    dialect-name
-                    (intern dialect-name package)))
-             (all-slots (if struct-name
-                            (struct-all-slot-names struct-name slot-names)
-                            (mapcar (lambda (s) (if (consp s) (first s) s)) slot-names)))
-             (slot-keywords (mapcar (lambda (s)
-                                      (intern (symbol-name s) :keyword))
-                                    all-slots)))
+      (let ((d (if (symbolp dialect-name)
+                   dialect-name
+                   (intern dialect-name package)))
+            (keywords (constructor-slot-keywords slot-names struct-name)))
         (unless (eq d g)
           (setf (compiler-macro-function d)
-                (%constructor-compiler-macro g slot-keywords)))
+                (%constructor-compiler-macro g keywords)))
         (when (fboundp g)
-          (let ((fn (fdefinition g)))
-            (setf (fdefinition d)
-                  (lambda (&rest args)
-                    (if (oddp (length args))
-                        (apply fn args)
-                        (let ((remapped
-                                (loop for (k v) on args by #'cddr
-                                      for matched = (or (and (symbolp k) (find k slot-keywords))
-                                                        (and (symbolp k)
-                                                             (find (symbol-name k) slot-keywords
-                                                                   :key #'symbol-name
-                                                                   :test #'string-equal))
-                                                        k)
-                                      collect matched collect v)))
-                          (apply fn remapped)))))))
+          (setf (fdefinition d)
+                (keyword-constructor (fdefinition g) keywords)))
         (unless (eq d g)
           (list d (and (fboundp d) (fdefinition d)) nil))))))
 
