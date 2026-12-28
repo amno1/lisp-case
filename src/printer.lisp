@@ -20,16 +20,20 @@
   "SBCL's own symbol printer, kept so that it can be called and restored, or NIL
    if SB-IMPL::OUTPUT-SYMBOL was not found.")
 
+(declaim (inline needs-backslash-p))
+(defun needs-backslash-p (char)
+  "True if CHAR needs a backslash when written between vertical bars."
+  (or (char= char #\\) (char= char #\Vertical_Line)))
+
 (defun output-escaped-token (name stream)
-  "Output NAME surrounded with |'s and with embedded |'s or \\'s escaped."
+  "Write the symbol name NAME to STREAM between vertical bars, with a backslash
+   before every vertical bar and backslash in it."
   (declare (type string name))
   (write-char #\Vertical_Line stream)
-  (if (and (not (find #\\ name :test #'char=))
-           (not (find #\Vertical_Line name :test #'char=)))
+  (if (notany #'needs-backslash-p name)
       (write-string name stream)
-      (loop for i from 0 below (length name)
-            for char = (char name i)
-            do (when (or (char= char #\\) (char= char #\Vertical_Line))
+      (loop for char across name
+            do (when (needs-backslash-p char)
                  (write-char #\\ stream))
                (write-char char stream)))
   (write-char #\Vertical_Line stream))
