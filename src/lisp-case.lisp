@@ -252,6 +252,21 @@
         (*current-escape-ranges* escape-ranges))
     (call-next-method)))
 
+;; Backquote and comma are read into SBCL's own forms. Eclector's default
+;; forms name symbols in ECLECTOR.READER, so a fasl compiled from them needed
+;; Eclector to be loaded before it could load.
+(defmethod eclector.reader:wrap-in-quasiquote ((client dialect-client) form)
+  (list 'sb-int:quasiquote form))
+
+(defmethod eclector.reader:wrap-in-unquote ((client dialect-client) form)
+  (sb-int:unquote form))
+
+(defmethod eclector.reader:wrap-in-unquote-splicing
+    ((client dialect-client) form)
+  ;; 2 is SBCL's comma kind for ,@. ,. is read the same way, which is allowed
+  ;; because ,. only permits destructive splicing and does not require it.
+  (sb-int:unquote form 2))
+
 ;;; =============================================================
 ;;; 4. Helpers
 ;;; =============================================================

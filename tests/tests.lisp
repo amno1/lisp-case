@@ -29,6 +29,19 @@
       (when (eq (symbol-package s) pkg)
         (incf count)))))
 
+(defun run-in-fresh-sbcl (fasl form)
+  "Load FASL into a new SBCL without init files, evaluate the string FORM there,
+and return what it printed."
+  (uiop:run-program (list (uiop:native-namestring sb-ext:*runtime-pathname*)
+                          "--core"
+                          (uiop:native-namestring sb-ext:*core-pathname*)
+                          "--noinform" "--no-sysinit" "--no-userinit"
+                          "--non-interactive"
+                          "--load" (uiop:native-namestring fasl)
+                          "--eval" form)
+                    :output :string
+                    :error-output :output))
+
 (defun run-tests-suite ()
   (let ((*package* (find-package :lisp-case-test)))
     ;; =========================================================
@@ -1631,14 +1644,32 @@
                         lisp-case:*package-case-modes*)
                (assert (zerop dead-count))))
         (when (and (packagep temp-pkg) (package-name temp-pkg))
-          (delete-package temp-pkg)))))))
+          (delete-package temp-pkg)))
+
+    ;; =========================================================
+    ;; W. Backquote reads as SBCL's own forms
+    ;; =========================================================
+    (assert (equalp (read-from-string* "`(a ,b ,@c)" :package :legacy-pkg)
+                    (let ((*package* (find-package :legacy-pkg)))
+                      (cl:read-from-string "`(a ,b ,@c)"))))
+    ;; A fasl with backquote must load into an SBCL without Eclector.
+    (uiop:with-temporary-file (:pathname src :type "lisp")
+      (with-open-file (out src :direction :output :if-exists :supersede)
+        (write-line "(in-package :cl-user)" out)
+        (write-line "(defmacro bq-twice (x) `(list ,x ,@(list x)))" out)
+        (write-line "(defun bq-run (y) `(a ,(bq-twice y) #(,y)))" out))
+      (let ((fasl (compile-file* src :verbose nil)))
+        (unwind-protect
+             (assert (search "(A (1 1) #(1))" (run-in-fresh-sbcl fasl
+                                               "(print (bq-run 1))")))
+          (delete-file fasl))))))))
 
 (defun run-tests ()
   "Run the entire dialect test suite with isolation and idempotence checks."
   (let ((saved-output-symbol (fdefinition 'sb-impl::output-symbol)))
     (unwind-protect
          (progn
-           (format t "Running lisp-case test suite (Sections A-V)...~%")
+           (format t "Running lisp-case test suite (Sections A-W)...~%")
            ;; First run: un-muffled so any unexpected warnings/conflicts surface
            (run-tests-suite)
            ;; Verify K: printer is unpatched after run
@@ -1662,7 +1693,7 @@
            (assert (null (sb-ext:package-local-nicknames (find-package :legacy-pkg)))
                    () "Package-local nicknames for LEGACY-PKG were not cleaned up on second run")
 
-           (format t "All dialect tests (A-V) passed successfully.~%")
+           (format t "All dialect tests (A-W) passed successfully.~%")
            t)
       ;; Restore caller's exact prior sb-impl::output-symbol fdefinition
       (sb-ext:without-package-locks
