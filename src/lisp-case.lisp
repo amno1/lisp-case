@@ -1316,45 +1316,55 @@
       (with-dialect-reader
           (eclector.reader:read in t nil))))
 
+(defun print-sbcl-prompt (out)
+  "Write the prompt of SBCL's REPL to OUT, if SBCL has a prompt function."
+  (when (boundp 'sb-int:*repl-prompt-fun*)
+    (funcall sb-int:*repl-prompt-fun* out)
+    (force-output out)))
+
+(defun aclrepl-read-form (in out aclrepl)
+  "Read one form from IN for SBCL's REPL, running the SB-ACLREPL commands that
+   come before it. OUT gets the prompts, and ACLREPL is the SB-ACLREPL package."
+  (loop
+    with peek = (find-symbol "PEEK-CHAR-NON-WHITESPACE" aclrepl)
+    with command-char = (find-symbol "*COMMAND-CHAR*" aclrepl)
+    with dispatch = (find-symbol "DISPATCH-COMMAND-LINE" aclrepl)
+    with process = (find-symbol "PROCESS-CMD" aclrepl)
+    for next = (and peek (funcall peek in))
+    do (cond ((and command-char
+                   (boundp command-char)
+                   (eql next (symbol-value command-char)))
+              (funcall process (funcall dispatch in))
+              (print-sbcl-prompt out))
+             ((eql next #\Newline)
+              (read-char in)
+              (print-sbcl-prompt out))
+             (t
+              (return (repl-read in))))))
+
+(defun patched-repl-read (in out)
+  "Read the next form for SBCL's REPL from the stream IN with the dialect
+   reader. OUT is the output stream of the REPL."
+  (let ((aclrepl (find-package :sb-aclrepl)))
+    (if aclrepl
+        (aclrepl-read-form in out aclrepl)
+        (repl-read in))))
+
 (defun install-repl-patch ()
-  "Optional, unofficial SBCL-only hook that configures SB-INT:*REPL-READ-FORM-FUN*
-   to read forms using WITH-DIALECT-READER. Signals END-OF-FILE on EOF.
-   Preserves SB-ACLREPL / SB-REPL command dispatch (e.g. :q, :cd, :ls) if active.
+  "Optional, unofficial SBCL-only hook that makes SB-INT:*REPL-READ-FORM-FUN*
+   read forms with the dialect reader. Signals END-OF-FILE at the end of input.
+   Keeps the SB-ACLREPL command dispatch (e.g. :q, :cd, :ls) if it is active.
    May change across SBCL versions."
   (unless (boundp 'sb-int:*repl-read-form-fun*)
-    (error "SBCL REPL internal sb-int:*repl-read-form-fun* is not bound in this image"))
+    (error "SBCL REPL internal sb-int:*repl-read-form-fun* is not bound in ~
+            this image"))
   (unless *repl-patch-installed*
     (unless sb-int:*repl-read-form-fun*
-      (error "Cannot install REPL patch: sb-int:*repl-read-form-fun* is NIL and cannot be restored later"))
+      (error "Cannot install REPL patch: sb-int:*repl-read-form-fun* is NIL ~
+              and cannot be restored later"))
     (setf *original-repl-read-form-fun* sb-int:*repl-read-form-fun*)
     (setf *repl-patch-installed* t))
-  (setf sb-int:*repl-read-form-fun*
-        (lambda (in out)
-          (let ((aclrepl-pkg (find-package :sb-aclrepl)))
-            (if aclrepl-pkg
-                (loop
-                  with peek-sym     = (find-symbol "PEEK-CHAR-NON-WHITESPACE" aclrepl-pkg)
-                  with cmd-char-sym = (find-symbol "*COMMAND-CHAR*" aclrepl-pkg)
-                  with dispatch-sym = (find-symbol "DISPATCH-COMMAND-LINE" aclrepl-pkg)
-                  with process-sym  = (find-symbol "PROCESS-CMD" aclrepl-pkg)
-                  for next-char = (and peek-sym (funcall peek-sym in)) do
-                    (cond
-                      ((and cmd-char-sym
-                            (boundp cmd-char-sym)
-                            (eql next-char (symbol-value cmd-char-sym)))
-                       (let ((user-cmd (funcall dispatch-sym in)))
-                         (funcall process-sym user-cmd)
-                         (when (boundp 'sb-int:*repl-prompt-fun*)
-                           (funcall sb-int:*repl-prompt-fun* out)
-                           (force-output out))))
-                      ((eql next-char #\newline)
-                       (read-char in)
-                       (when (boundp 'sb-int:*repl-prompt-fun*)
-                         (funcall sb-int:*repl-prompt-fun* out)
-                         (force-output out)))
-                      (t
-                       (return (repl-read in)))))
-                (repl-read in)))))
+  (setf sb-int:*repl-read-form-fun* #'patched-repl-read)
   t)
 
 (defun uninstall-repl-patch ()
