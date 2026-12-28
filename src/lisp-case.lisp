@@ -1023,54 +1023,79 @@
           (fmakunbound setter))
         (setf (compiler-macro-function setter) nil)))))
 
+(defun alias-struct-accessors (package conc-prefix slots old-entries)
+  "Alias the accessors of SLOTS, whose names start with CONC-PREFIX, in PACKAGE.
+   OLD-ENTRIES are the previous aliases. Return one entry or NIL per alias."
+  (loop with exact-names = (mapcar (lambda (slot)
+                                     (format nil "~a~a" conc-prefix
+                                             (string slot)))
+                                   slots)
+        for slot in slots
+        for name in exact-names
+        for alias = (format nil "~a~a" conc-prefix
+                            (string-downcase (string slot)))
+        ;; Do not alias onto another slot's accessor (slots X and x).
+        unless (and (string/= alias name)
+                    (member alias exact-names :test #'string=))
+          collect (alias-generated package alias name t old-entries)))
+
+(defun alias-struct-constructors (package name slots default-p constructors)
+  "Alias the keyword constructors of the structure named by the string NAME in
+   PACKAGE. SLOTS are its slot names, DEFAULT-P is true if it has the default
+   constructor, and CONSTRUCTORS is a list of (name . raw-name) pairs for the
+   others. Return one entry or NIL per constructor."
+  (loop for (alias . generated) in (if default-p
+                                       (acons (format nil "make-~a" name)
+                                              (format nil "MAKE-~a" name)
+                                              constructors)
+                                       constructors)
+        collect (alias-constructor package alias generated slots)))
+
+(defun record-struct-aliases (key entries old-entries)
+  "Record ENTRIES as the aliases of the structure KEY, a (package . name) pair,
+   after removing those of OLD-ENTRIES that ENTRIES no longer has."
+  (loop with aliases = (mapcar #'first entries)
+        for old in old-entries
+        unless (member (first old) aliases :test #'eq)
+          do (%remove-stale-struct-alias (cdr key) (car key) old))
+  (with-table-update (table *struct-aliases*)
+    (prune-dead-package-struct-aliases table)
+    (setf (gethash key table) entries)))
+
 (defun %alias-struct (package struct-name conc-prefix effective-slots
                       default-ctor-p default-pred-p default-copier-p
                       &optional custom-kw-ctors)
-  "Create dialect aliases for STRUCT-NAME's slot accessors and default
-   constructor, predicate, and copier in PACKAGE. Removes stale aliases from a
-   previous definition of STRUCT-NAME (with a warning) when slots or prefixes
-   change."
-  (let* ((package (if (packagep package) package (require-package package)))
-         (sn (symbol-name struct-name))
+  "Alias the accessors, constructors, predicate and copier of the structure
+   STRUCT-NAME in PACKAGE under dialect names, and remove the stale aliases of
+   its previous definition with a warning. CONC-PREFIX is the accessor prefix
+   and EFFECTIVE-SLOTS are the slot specifications. The three -P arguments say
+   which default helpers exist, and CUSTOM-KW-CTORS is a list of
+   (name . raw-name) pairs."
+  (let* ((package (require-package package))
+         (name (symbol-name struct-name))
          (key (cons package struct-name))
-         (old-entries (gethash key *struct-aliases*))
-         (all-slots (struct-all-slot-names struct-name effective-slots))
-         (exact-names (mapcar (lambda (slot) (format nil "~a~a" conc-prefix (string slot)))
-                              all-slots))
-         (entries nil))
-    (flet ((record (entry)
-             (when entry (push entry entries))))
-      (dolist (slot all-slots)
-        (let ((gen-name (format nil "~a~a" conc-prefix (string slot)))
-              (dia-name (format nil "~a~a" conc-prefix (string-downcase (string slot)))))
-          ;; Do not alias onto another slot's exact accessor name (slots X and x).
-          (unless (and (string/= dia-name gen-name)
-                       (member dia-name exact-names :test #'string=))
-            (record (alias-generated package dia-name gen-name t old-entries)))))
-      (when default-ctor-p
-        (record (alias-constructor package
-                                   (format nil "make-~a" sn)
-                                   (format nil "MAKE-~a" sn)
-                                   all-slots)))
-      (dolist (pair custom-kw-ctors)
-        (record (alias-constructor package (car pair) (cdr pair) all-slots)))
-      (when default-pred-p
-        (record (alias-generated package
-                                 (format nil "~a-p" sn)
-                                 (format nil "~a-P" sn)
-                                 nil old-entries)))
-      (when default-copier-p
-        (record (alias-generated package
-                                 (format nil "copy-~a" sn)
-                                 (format nil "COPY-~a" sn)
-                                 nil old-entries))))
-    (let ((new-syms (mapcar #'first entries)))
-      (dolist (old old-entries)
-        (unless (member (first old) new-syms :test #'eq)
-          (%remove-stale-struct-alias struct-name package old)))
-      (with-table-update (table *struct-aliases*)
-        (prune-dead-package-struct-aliases table)
-        (setf (gethash key table) entries)))))
+         (old (gethash key *struct-aliases*))
+         (slots (struct-all-slot-names struct-name effective-slots)))
+    (record-struct-aliases
+     key
+     ;; The entries are recorded with the latest alias first.
+     (nreverse
+      (delete nil
+              (nconc
+               (alias-struct-accessors package conc-prefix slots old)
+               (alias-struct-constructors package name slots default-ctor-p
+                                          custom-kw-ctors)
+               (list (and default-pred-p
+                          (alias-generated package
+                                           (format nil "~a-p" name)
+                                           (format nil "~a-P" name)
+                                           nil old))
+                     (and default-copier-p
+                          (alias-generated package
+                                           (format nil "copy-~a" name)
+                                           (format nil "COPY-~a" name)
+                                           nil old))))))
+     old)))
 
 (defun defstruct-conc-prefix (struct-name options)
   "Return the accessor name prefix that OPTIONS give the structure STRUCT-NAME."
