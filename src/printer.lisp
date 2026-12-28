@@ -12,12 +12,13 @@
   "The function that INSTALL-PRINTER-PATCH replaced as SB-IMPL::OUTPUT-SYMBOL,
    or NIL if the patch is not installed.")
 
+;; DEFVAR keeps the first value when this file is loaded again, so the patched
+;; function is never saved here.
 (defvar *original-output-symbol*
-  (if (boundp '*original-output-symbol*)
-      *original-output-symbol*
-      (if (fboundp 'sb-impl::output-symbol)
-          (fdefinition 'sb-impl::output-symbol)
-          nil)))
+  (and (fboundp 'sb-impl::output-symbol)
+       (fdefinition 'sb-impl::output-symbol))
+  "SBCL's own symbol printer, kept so that it can be called and restored, or NIL
+   if SB-IMPL::OUTPUT-SYMBOL was not found.")
 
 (defun output-escaped-token (name stream)
   "Output NAME surrounded with |'s and with embedded |'s or \\'s escaped."
