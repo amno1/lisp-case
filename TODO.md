@@ -10,13 +10,13 @@ State: all pre-release blockers and pre-Quicklisp items are closed. What remains
 - [x] **Run `(asdf:test-system :lisp-case)` one final time on a clean SBCL 2.6.9** -- clean execution passed with zero warnings (`All dialect tests (A-V) passed successfully.`).
 - [x] **Check git status for stray files** -- zero stray `.fasl`, backup, or temp files in tree.
 
-## Release (0.3.0)
+## Release (0.3.1)
 
-- [x] **Tag `0.3.0` / `v0.3.0`** -- annotated tags pointing to the final 0.3.0 release commit.
+- [x] **Tag `0.3.1` / `v0.3.1`** -- annotated tags pointing to the 0.3.1 release commit.
 - [x] Applied P0/P1/P2 fixes (see CHANGELOG 0.3.0); tests A-V pass.
-- [ ] **Push tags** -- `git push origin 0.3.0 v0.3.0`.
-- [ ] **Create GitHub release** -- title `0.3.0`, body copied from `CHANGELOG.md` `## [0.3.0]` section, attach nothing (Quicklisp resolves from the tag).
-- [ ] **Submit to Quicklisp** -- open a PR or issue on `quicklisp/quicklisp-projects` adding `lisp-case` with the repo URL, tag `0.3.0`, and notes: SBCL-only, Eclector floor `0.13.0`, LLGPL license.
+- [ ] **Push tags** -- `git push origin 0.3.1 v0.3.1`.
+- [ ] **Create GitHub release** -- title `0.3.1`, body copied from the `CHANGELOG.md` `## [0.3.1]` section, attach nothing (Quicklisp resolves from the tag).
+- [ ] **Submit to Quicklisp** -- open a PR or issue on `quicklisp/quicklisp-projects` adding `lisp-case` with the repo URL, tag `0.3.1`, and notes: SBCL-only, Eclector floor `0.13.0`, LLGPL license.
 
 ## Post-release (ordered by value)
 

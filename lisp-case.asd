@@ -1,6 +1,6 @@
 (defsystem "lisp-case"
   :if-feature :sbcl
-  :version "0.3.0"
+  :version "0.3.1"
   :author "arthur"
   :license "LLGPL"
   :homepage "https://github.com/amno1/lisp-case"
@@ -15,7 +15,7 @@
 
 (defsystem "lisp-case/tests"
   :if-feature :sbcl
-  :version "0.3.0"
+  :version "0.3.1"
   :author "arthur"
   :license "LLGPL"
   :homepage "https://github.com/amno1/lisp-case"
