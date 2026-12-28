@@ -61,28 +61,23 @@
         (graphic-char-p char))))
 
 (defun potential-number-p (name &optional (base *read-base*))
-  "Conservative CLHS 2.3.1.1 potential-number check for NAME."
+  "True if NAME looks like a potential number in the input radix BASE, in the
+   sense of CLHS 2.3.1.1. Of the number markers only D, E, F, L and S are
+   counted."
   (declare (type string name))
-  (let ((len (length name)))
-    (when (zerop len)
-      (return-from potential-number-p nil))
-    (let ((first (char name 0))
-          (last (char name (1- len)))
-          (has-digit nil))
-      (unless (or (digit-char-p first base)
-                  (member first '(#\+ #\- #\. #\^ #\_)))
-        (return-from potential-number-p nil))
-      (when (or (char= last #\+) (char= last #\-))
-        (return-from potential-number-p nil))
-      (dotimes (i len has-digit)
-        (let ((c (char name i)))
-          (cond
-            ((digit-char-p c base)
-             (setf has-digit t))
-            ((member c '(#\+ #\- #\/ #\. #\^ #\_
-                         #\d #\D #\e #\E #\f #\F #\l #\L #\s #\S)))
-            (t
-             (return-from potential-number-p nil))))))))
+  (and (plusp (length name))
+       (or (digit-char-p (char name 0) base)
+           (member (char name 0) '(#\+ #\- #\. #\^ #\_)))
+       (not (member (char name (1- (length name))) '(#\+ #\-)))
+       (loop with has-digit = nil
+             for char across name
+             do (cond ((digit-char-p char base)
+                       (setf has-digit t))
+                      ((not (member char '(#\+ #\- #\/ #\. #\^ #\_
+                                           #\d #\D #\e #\E #\f #\F
+                                           #\l #\L #\s #\S)))
+                       (return nil)))
+             finally (return has-digit))))
 
 (defun plain-dialect-token-p (name)
   "True if NAME can be printed without vertical-bar escapes (ignoring case)."
