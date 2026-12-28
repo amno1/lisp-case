@@ -24,7 +24,7 @@ jobs:
         uses: 40ants/setup-lisp@v4
 
       - name: Expose SBCL binary and Quicklisp init for make test
-        shell: bash -eo pipefail
+        shell: bash
         run: |
           SBCL_BIN="$(ros -L sbcl-bin/${{ matrix.sbcl }} run -- --non-interactive --eval '(write-string (namestring sb-ext:*runtime-pathname*))' --quit)"
           dirname "$SBCL_BIN" >> "$GITHUB_PATH"
@@ -37,5 +37,5 @@ jobs:
           EOF
 
       - name: Run lisp-case test suite
-        shell: bash -eo pipefail
+        shell: bash
         run: make test LISP=sbcl
