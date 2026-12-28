@@ -763,37 +763,48 @@
     :print-object :print-function)
   "Options supported by DEFSTRUCT*.")
 
+(defun supported-defstruct-option (head)
+  "Return the member of *SUPPORTED-DEFSTRUCT-OPTIONS* that HEAD names, or NIL."
+  (and (symbolp head)
+       (find (symbol-name head) *supported-defstruct-options*
+             :key #'symbol-name
+             :test #'string-equal)))
+
+(defun normalize-defstruct-option (option name-or-options)
+  "Return the DEFSTRUCT* option OPTION as a list headed by its keyword. An error
+   for an unsupported or incomplete OPTION shows NAME-OR-OPTIONS, the whole
+   first argument of DEFSTRUCT*."
+  (let ((keyword (supported-defstruct-option
+                  (if (consp option) (first option) option))))
+    (unless keyword
+      (error "Unsupported or malformed defstruct* option ~S in ~S. Supported ~
+              options are: ~{~S~^, ~}."
+             option name-or-options *supported-defstruct-options*))
+    (when (and (eq keyword :constructor)
+               (or (atom option) (null (cdr option))))
+      (error "DEFSTRUCT*: (:constructor) needs a value; use (:constructor nil) ~
+              for no constructor"))
+    (if (consp option)
+        (cons keyword (rest option))
+        (list keyword))))
+
 (defun parse-defstruct-name-and-options (name-or-options)
-  "Parse NAME-OR-OPTIONS into (values struct-name normalized-options).
-   Signals a descriptive error listing *SUPPORTED-DEFSTRUCT-OPTIONS* if
-   NAME-OR-OPTIONS or any option clause is malformed or unsupported."
+  "Return the structure name in NAME-OR-OPTIONS, the first argument of
+   DEFSTRUCT*, and its normalized options. A malformed NAME-OR-OPTIONS or an
+   unsupported option signals an error."
   (cond
-    ((and (symbolp name-or-options) (not (null name-or-options)))
+    ((and name-or-options (symbolp name-or-options))
      (values name-or-options nil))
     ((and (consp name-or-options)
-          (symbolp (first name-or-options))
-          (not (null (first name-or-options))))
-     (let ((struct-name (first name-or-options))
-           (raw-options (rest name-or-options))
-           (normalized nil))
-       (dolist (opt raw-options)
-         (let* ((opt-head (if (consp opt) (first opt) opt))
-                (matched (and (symbolp opt-head)
-                              (find (symbol-name opt-head) *supported-defstruct-options*
-                                    :key #'symbol-name :test #'string-equal))))
-           (unless matched
-             (error "Unsupported or malformed defstruct* option ~S in ~S. Supported options are: ~{~S~^, ~}."
-                    opt name-or-options *supported-defstruct-options*))
-           (when (and (eq matched :constructor)
-                      (or (atom opt) (null (cdr opt))))
-             (error "DEFSTRUCT*: (:constructor) needs a value; use (:constructor nil) for no constructor"))
-           (push (if (consp opt)
-                     (cons matched (rest opt))
-                     (list matched))
-                 normalized)))
-       (values struct-name (nreverse normalized))))
+          (first name-or-options)
+          (symbolp (first name-or-options)))
+     (values (first name-or-options)
+             (mapcar (lambda (option)
+                       (normalize-defstruct-option option name-or-options))
+                     (rest name-or-options))))
     (t
-     (error "Invalid defstruct* name-or-options ~S. Expected a symbol or (name &rest options) where supported options are: ~{~S~^, ~}."
+     (error "Invalid defstruct* name-or-options ~S. Expected a symbol or ~
+             (name &rest options) where supported options are: ~{~S~^, ~}."
             name-or-options *supported-defstruct-options*))))
 
 (defun %forward-compiler-macro (dialect-fn generated-fn)
