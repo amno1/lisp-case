@@ -8,9 +8,9 @@
 
 (in-package :lisp-case)
 
-;; Save a pointer to the original SBCL printer function once.
 (defvar *printer-patch-saved* nil
-  "The SB-IMPL::OUTPUT-SYMBOL definition in place when INSTALL-PRINTER-PATCH ran.")
+  "The function that INSTALL-PRINTER-PATCH replaced as SB-IMPL::OUTPUT-SYMBOL,
+   or NIL if the patch is not installed.")
 
 (defvar *original-output-symbol*
   (if (boundp '*original-output-symbol*)
