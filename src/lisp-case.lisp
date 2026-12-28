@@ -1064,73 +1064,91 @@
         (prune-dead-package-struct-aliases table)
         (setf (gethash key table) entries)))))
 
+(defun defstruct-conc-prefix (struct-name options)
+  "Return the accessor name prefix that OPTIONS give the structure STRUCT-NAME."
+  (let ((option (assoc :conc-name options)))
+    (cond ((null option) (format nil "~a-" (symbol-name struct-name)))
+          ((null (second option)) "")
+          (t (string (second option))))))
+
+(defun default-name-p (option)
+  "True if OPTION, a :PREDICATE or :COPIER option or NIL, keeps the default
+   name."
+  (null (rest option)))
+
+(defun default-predicate-p (options)
+  "True if a structure with the options OPTIONS has a predicate under its
+   default name."
+  (and (or (null (assoc :type options))
+           (assoc :named options))
+       (default-name-p (assoc :predicate options))))
+
+(defun keyword-constructor-option-p (option)
+  "True if OPTION is a :CONSTRUCTOR option that only gives a name, which makes a
+   keyword constructor."
+  (and (eq (first option) :constructor)
+       (= (length option) 2)
+       (second option)
+       (symbolp (second option))))
+
+(defun cl-defstruct-options (options package struct-name)
+  "Return the options to give CL:DEFSTRUCT for OPTIONS, and a list of
+   (name . raw-name) pairs for the keyword constructors. PACKAGE and STRUCT-NAME
+   are those of the structure."
+  ;; A keyword constructor is generated under a raw name, so that the name the
+  ;; user gave can be a wrapper that remaps keywords.
+  (loop for option in options
+        for raw = (and (keyword-constructor-option-p option)
+                       (raw-constructor-symbol package struct-name
+                                               (second option)))
+        when raw
+          collect (cons (second option) raw) into constructors
+        collect (cond (raw (list :constructor raw))
+                      ((equal option '(:named)) :named)
+                      (t option))
+          into rewritten
+        finally (return (values rewritten constructors))))
+
 (defmacro defstruct* (name-or-options &rest slots)
-  "Call CL:DEFSTRUCT, then alias its generated helpers under dialect names.
-   Supports standard defstruct options including (:conc-name ...), (:constructor ...),
-   (:predicate ...), (:copier ...), (:include ...), (:default-initargs ...),
-   (:type ...), (:named), (:initial-offset ...), (:print-object ...), and (:print-function ...).
-   Rejects bare (:constructor) or :constructor without arguments (use (:constructor nil)
-   to suppress constructor generation or omit :constructor for the default make-<name>).
-   Note on (:include ...): aliases for inherited slots are created from SBCL's
-   defstruct-description via STRUCT-ALL-SLOT-NAMES. In cross-file compilation where
-   the parent struct has not yet been loaded into the compile-time image, the
-   :load-toplevel pass completes inherited-slot aliasing when the FASL loads.
-   On redefinition of the same struct, stale distinct aliases from removed slots or
-   changed prefixes are unbound with a warning (when they still point to the
-   generated helper), while kept aliases and user-redefined functions are preserved.
-   Redefinition aliasing is not thread-safe against concurrent callers."
+  "Define a structure as CL:DEFSTRUCT does, and alias its accessors,
+   constructors, predicate and copier under dialect names. NAME-OR-OPTIONS and
+   SLOTS are as for CL:DEFSTRUCT. The options are :CONC-NAME, :CONSTRUCTOR,
+   :PREDICATE, :COPIER, :INCLUDE, :TYPE, :NAMED, :INITIAL-OFFSET, :PRINT-OBJECT,
+   :PRINT-FUNCTION and (:DEFAULT-INITARGS key value ...), which gives a default
+   to the slots that have none. A :CONSTRUCTOR option needs a value, and
+   (:CONSTRUCTOR NIL) suppresses the constructor. Return the structure's name."
+  ;; Aliases for slots inherited through :INCLUDE come from SBCL's description
+  ;; of the structure. When a file is compiled before the parent is loaded, the
+  ;; :LOAD-TOPLEVEL pass of the fasl adds them.
+  ;; Redefining a structure unbinds, with a warning, the aliases of slots or
+  ;; prefixes that are gone, if they still hold the generated functions. Other
+  ;; aliases and functions that the user redefined are kept. Redefinition is not
+  ;; safe against concurrent callers.
   (multiple-value-bind (struct-name options)
       (parse-defstruct-name-and-options name-or-options)
-    (let* ((pkg *package*)
-           (sn (symbol-name struct-name))
-           (docstring (when (and slots (stringp (first slots))) (first slots)))
-           (raw-slots (if docstring (rest slots) slots))
-           (conc-opt (assoc :conc-name options))
-           (conc-prefix (cond
-                          ((null conc-opt) (format nil "~a-" sn))
-                          ((or (null (cdr conc-opt)) (null (second conc-opt))) "")
-                          (t (string (second conc-opt)))))
-           (default-initargs-opt (assoc :default-initargs options))
-           (effective-slots (apply-default-initargs-to-slots raw-slots (cdr default-initargs-opt)))
-           (cl-options (remove :default-initargs options :key #'first))
-           (ctor-opts (remove-if-not (lambda (o) (eq (first o) :constructor)) cl-options))
-           (default-ctor-p (null ctor-opts))
-           (pred-opt (assoc :predicate cl-options))
-           (type-opt (assoc :type cl-options))
-           (named-opt (assoc :named cl-options))
-           (default-pred-p (and (or (null type-opt) named-opt)
-                                (or (null pred-opt) (null (cdr pred-opt)))))
-           (copier-opt (assoc :copier cl-options))
-           (default-copier-p (or (null copier-opt) (null (cdr copier-opt))))
-           (custom-kw-ctors nil)
-           (rewritten-options
-             (mapcar (lambda (o)
-                       (cond
-                         ((and (eq (first o) :named) (null (cdr o)))
-                          :named)
-                         ((and (eq (first o) :constructor)
-                               (= (length o) 2)
-                               (second o)
-                               (symbolp (second o)))
-                          (let ((raw-sym (raw-constructor-symbol pkg struct-name (second o))))
-                            (push (cons (second o) raw-sym) custom-kw-ctors)
-                            (list :constructor raw-sym)))
-                         (t o)))
-                     cl-options))
-           (cl-name-or-options (if rewritten-options
-                                   (cons struct-name rewritten-options)
-                                   struct-name)))
-      (setf custom-kw-ctors (nreverse custom-kw-ctors))
-      `(progn
-         (cl:defstruct ,cl-name-or-options
-           ,@(when docstring (list docstring))
-           ,@effective-slots)
-         (eval-when (:compile-toplevel :load-toplevel :execute)
-           (%alias-struct ,(package-name pkg) ',struct-name ,conc-prefix ',effective-slots
-                          ,default-ctor-p ,default-pred-p ,default-copier-p
-                          ',custom-kw-ctors))
-         ;; Return the name, as CL:DEFSTRUCT does.
-         ',struct-name))))
+    (let* ((conc-prefix (defstruct-conc-prefix struct-name options))
+           (docstring (and (stringp (first slots)) (first slots)))
+           (effective-slots (apply-default-initargs-to-slots
+                             (if docstring (rest slots) slots)
+                             (rest (assoc :default-initargs options))))
+           (cl-options (remove :default-initargs options :key #'first)))
+      (multiple-value-bind (rewritten constructors)
+          (cl-defstruct-options cl-options *package* struct-name)
+        `(progn
+           (cl:defstruct ,(if rewritten
+                              (cons struct-name rewritten)
+                              struct-name)
+             ,@(when docstring (list docstring))
+             ,@effective-slots)
+           (eval-when (:compile-toplevel :load-toplevel :execute)
+             (%alias-struct ,(package-name *package*) ',struct-name ,conc-prefix
+                            ',effective-slots
+                            ,(null (assoc :constructor cl-options))
+                            ,(default-predicate-p cl-options)
+                            ,(default-name-p (assoc :copier cl-options))
+                            ',constructors))
+           ;; Return the name, as CL:DEFSTRUCT does.
+           ',struct-name)))))
 
 ;; Route lowercase "defstruct", "defstruct*", "defpackage*", and "in-package*" through the resolution table.
 (register-resolution "defstruct" 'lisp-case:defstruct*)
