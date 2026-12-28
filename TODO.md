@@ -1,6 +1,6 @@
 # lisp-case -- Todo List
 
-This used to be a todo-list, but I have since moved over to a different solution for this problem, so I don't plan to work on this. I am still open to dialogue if someone think this is useful, but I doubt the subtle problems it causes are worth it. Perhaps if we upgraded it to full Clisp idea? IDK. Currently I don't have plans to work on this, but I have left todo list as a list of ideas if anyone ever looks at this.
+This used to be a todo-list, but I have since moved over to a different solution for this problem, so I don't plan to work on this. I am still open to dialogue if someone thinks this is useful, but I doubt the subtle problems it causes are worth it. Perhaps if we upgraded it to full Clisp idea? IDK. Currently I don't have plans to work on this, but I have left todo list as a list of ideas if anyone ever looks at this.
 
 ## Final verification (before tagging)
 
