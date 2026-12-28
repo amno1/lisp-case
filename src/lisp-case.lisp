@@ -1238,26 +1238,28 @@
         (lambda (in out)
           (let ((aclrepl-pkg (find-package :sb-aclrepl)))
             (if aclrepl-pkg
-                (let ((peek-sym (find-symbol "PEEK-CHAR-NON-WHITESPACE" aclrepl-pkg))
-                      (cmd-char-sym (find-symbol "*COMMAND-CHAR*" aclrepl-pkg))
-                      (dispatch-sym (find-symbol "DISPATCH-COMMAND-LINE" aclrepl-pkg))
-                      (process-sym (find-symbol "PROCESS-CMD" aclrepl-pkg)))
-                  (loop
-                   (let ((next-char (and peek-sym (funcall peek-sym in))))
-                     (cond
-                       ((and cmd-char-sym (boundp cmd-char-sym) (eql next-char (symbol-value cmd-char-sym)))
-                        (let ((user-cmd (funcall dispatch-sym in)))
-                          (funcall process-sym user-cmd)
-                          (when (boundp 'sb-int:*repl-prompt-fun*)
-                            (funcall sb-int:*repl-prompt-fun* out)
-                            (force-output out))))
-                       ((eql next-char #\newline)
-                        (read-char in)
-                        (when (boundp 'sb-int:*repl-prompt-fun*)
-                          (funcall sb-int:*repl-prompt-fun* out)
-                          (force-output out)))
-                       (t
-                        (return (repl-read in)))))))
+                (loop
+                  with peek-sym     = (find-symbol "PEEK-CHAR-NON-WHITESPACE" aclrepl-pkg)
+                  with cmd-char-sym = (find-symbol "*COMMAND-CHAR*" aclrepl-pkg)
+                  with dispatch-sym = (find-symbol "DISPATCH-COMMAND-LINE" aclrepl-pkg)
+                  with process-sym  = (find-symbol "PROCESS-CMD" aclrepl-pkg)
+                  for next-char = (and peek-sym (funcall peek-sym in)) do
+                    (cond
+                      ((and cmd-char-sym
+                            (boundp cmd-char-sym)
+                            (eql next-char (symbol-value cmd-char-sym)))
+                       (let ((user-cmd (funcall dispatch-sym in)))
+                         (funcall process-sym user-cmd)
+                         (when (boundp 'sb-int:*repl-prompt-fun*)
+                           (funcall sb-int:*repl-prompt-fun* out)
+                           (force-output out))))
+                      ((eql next-char #\newline)
+                       (read-char in)
+                       (when (boundp 'sb-int:*repl-prompt-fun*)
+                         (funcall sb-int:*repl-prompt-fun* out)
+                         (force-output out)))
+                      (t
+                       (return (repl-read in)))))
                 (repl-read in)))))
   t)
 
